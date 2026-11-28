@@ -11,6 +11,7 @@ Provenio UI — монохромный интерфейс 3.0.
 import base64
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -51,6 +52,10 @@ LEGAL_DOCS = {"terms": "TERMS.md", "privacy": "PRIVACY.md", "refund": "REFUND.md
 TL.configure(P.load_settings())
 JOBS = {}
 BLOBS = {}
+IMGS = {}            # картинки кейса для поиска одинаковых (скачаны сервером, чтобы браузер мог посчитать хэш)
+AVATAR_HOSTS = re.compile(r"gravatar\.com/avatar|avatars\.githubusercontent\.com|avatars\.steamstatic\.com|steamcdn|cdn\.bsky\.app|"
+                          r"mc-heads\.net|rbxcdn\.com|gitlab\.com/uploads|libravatar|tiktokcdn|telesco\.pe|keybase|lichess1\.org|"
+                          r"images\.chesscomfiles|codeberg\.org/avatars|hub\.docker\.com.*avatar", re.I)
 UPDATE = {"ts": 0, "data": None}
 MAX_BODY = 45 * 1024 * 1024   # загрузка файлов для анализа метаданных / проверки пакета
 PLATFORM = "desktop"
@@ -573,6 +578,7 @@ def account_api(path, body, tok=""):
             LOCK = S.lock
         JOBS.clear()
         BLOBS.clear()
+        IMGS.clear()
         TL.configure(P.load_settings())
         SEC.CT.cfg.update({"keywords": [], "allow": [], "background": False})
         SEC.CT.load()
@@ -680,6 +686,11 @@ def api(path, q, body):
         return {"id": S.add_case(name)}
     if path == "state":
         return state(int(qv("case")))
+    if path == "case_images":
+        return case_images(int(qv("case")))
+    if path == "contradictions":
+        with LOCK:
+            return P.contradictions(S, int(qv("case")))
     if path == "chain":
         act = (body or {}).get("action")
         if not act:
@@ -870,7 +881,47 @@ def make_portable():
                                         "на другом компьютере их нужно будет ввести заново."}
 
 
+def case_images(cid):
+    """Картинки кейса: скриншоты источников и картинки (аватары и т. п.) из результатов инструментов."""
+    items, urls = [], {}
+    srcs = {s["id"]: s for s in S.sources(cid)}
+    for sid, lst in S.attachments(cid).items():
+        for a in lst:
+            if a["kind"] == "screenshot":
+                items.append({"url": "/snapshot/" + urllib.parse.quote(a["file"]), "label": f"Скриншот источника #{sid}",
+                              "source": sid, "origin": srcs.get(sid, {}).get("url", "")})
+    for s in srcs.values():
+        if s.get("kind") != "tool":
+            continue
+        data = S.snapshot_bytes(s)
+        for u in re.findall(r'https?://[^\s"\'<>\\]+', data.decode("utf-8", "replace") if data else ""):
+            if re.search(r"\.(png|jpe?g|gif|webp)(\?|$)", u, re.I) or AVATAR_HOSTS.search(u):
+                urls.setdefault(u, s)
+
+    def fetch(item):
+        u, s = item
+        key = hashlib.sha1(u.encode()).hexdigest()[:16]
+        if key not in IMGS:
+            _, hd, _, b = TL._get(u, max_bytes=3_000_000, timeout=12, retries=0)
+            ct = {k.lower(): v for k, v in hd.items()}.get("content-type", "")
+            if not ct.startswith("image/") or ct.startswith("image/svg") or len(b) < 200:
+                return None
+            if len(IMGS) > 300:
+                IMGS.clear()
+            IMGS[key] = (b, ct.split(";")[0], "image")
+        return {"url": f"/download/caseimg?id={key}", "label": f"{s.get('tool')}: {s.get('query')}", "source": s["id"], "origin": u}
+    todo = list(urls.items())[:80]
+    for _, r, _ in TL.pmap(fetch, todo, workers=10):
+        if r:
+            items.append(r)
+    return {"images": items, "found_urls": len(urls), "checked_urls": len(todo)}
+
+
 def download(kind, cid):
+    if kind == "caseimg":
+        if str(cid) not in IMGS:
+            raise KeyError("Картинка не найдена")
+        return IMGS[str(cid)]
     if kind == "blob":
         data, ctype, fname = BLOBS.pop(str(cid), (None, None, None))
         if data is None:
@@ -1471,6 +1522,13 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
  padding:5px 6px;border-radius:5px;cursor:pointer;min-height:28px}
 .gitem:hover{background:var(--raised)}.gitem i{width:7px;height:7px;border-radius:50%;flex:0 0 7px}
 .gitem span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.igrp{border:1px solid var(--line);border-radius:var(--r2);padding:10px 12px;margin:10px 0;background:var(--bg)}
+.ithumbs{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
+.ithumbs figure{margin:0;width:140px;font-size:11.5px}.ithumbs img{width:140px;height:100px;object-fit:cover;border-radius:var(--r);outline:1px solid var(--line2);outline-offset:-1px;background:#000}
+.ithumbs figcaption{margin-top:4px;word-break:break-word}
+.ctr{margin:10px 0}.ctr .ghost{height:28px;padding:0 10px;font-size:12px}
+.gtime{display:inline-flex;align-items:center;gap:8px;background:rgba(13,13,13,.95);border:1px solid var(--line);border-radius:var(--r);padding:0 10px 0 2px;height:30px}
+.gtime input[type=range]{width:160px}.gtime #gtl{font-size:12px;color:var(--mu);white-space:nowrap}.gtime .ghost{border:0;background:none}
 .chbar{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;margin-bottom:16px}
 .chbar .hint{max-width:640px;margin-top:3px}
 .ctree{display:flex;flex-direction:column;gap:10px}
@@ -1964,7 +2022,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)loops()});
 $$(".tab").forEach(b=>b.onclick=()=>setTab(b.dataset.t));
 const MORE=[["chain","Цепочка расследования"],["time","Хронология"],["audit","Журнал аудита"],["radar","IP-радар"],["leaks","Утечки"],["globe","Глобус"],["ct","CT-поток"],["labs","XSS-лаборатория"]];
 function moreMenu(x,y){showMenu(x,y,[["Разделы",null],...MORE.map(([t,l])=>[l,()=>setTab(t)]),["Кейс",null],
- ["Сравнить снимки",openCompare],["Проверить целостность",()=>$("#ver").click()],["Сценарии",openPlaybooks],["Гипотезы",openAch],["Якоря в блокчейне",openAnchors],
+ ["Сравнить снимки",openCompare],["Проверить целостность",()=>$("#ver").click()],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Сценарии",openPlaybooks],["Гипотезы",openAch],["Якоря в блокчейне",openAnchors],
  ["ИИ-сводка",openAi],["Экспорт",()=>$("#rep").click()],["Ещё",null],["Пересечения кейсов",openIntersections],["Мониторинг бренда",openBrand],
  ...(LANMODE?[]:[["Открыть на телефоне",openPhone]]),["Настройки",openSettings],["Документы",openDocs],["Выйти",logout]])}
 $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPropagation();
@@ -1972,7 +2030,7 @@ $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPro
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
-  ["Матрица гипотез",openAch],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
+  ["Матрица гипотез",openAch],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -2105,18 +2163,28 @@ function egoSet(){if(!G.focus||!st)return null;const keep=new Set([G.focus]),src
   st.entities.forEach(e=>{if(e.src.some(i=>src.includes(i)))keep.add("e"+e.id)})}
  else{const sid=+G.focus.slice(1);st.entities.forEach(e=>{if(e.src.includes(sid)){keep.add("e"+e.id);e.src.forEach(i=>keep.add("s"+i))}})}
  return keep}
+const fts=s=>Date.parse(String(s.fetched||"").replace(" UTC","Z").replace(" ","T"))||0;
 function buildGraph(){if(!st)return;const old=new Map(G.nodes.map(n=>[n.id,n])),idx=new Map(),ego=egoSet();
+ const okSrc=G.until?new Set(st.sources.filter(s=>fts(s)<=G.until).map(s=>s.id)):null;
  const c0=G.nodes.length?null:{x:(W||800)/2,y:(H||500)/2},spread=Math.max(240,Math.sqrt(st.entities.length+st.sources.length)*40);
  const mk=(id,t,l,ref)=>{const o=old.get(id),base=c0||{x:(W/2-G.view.x)/G.view.k,y:(H/2-G.view.y)/G.view.k};
   const n=o?Object.assign(o,{t,l,ref}):{id,t,l,ref,x:base.x+(Math.random()-.5)*spread,y:base.y+(Math.random()-.5)*spread,vx:0,vy:0,age:0};idx.set(id,n);return n};
- let E=[...st.entities].filter(e=>!G.hide.has(e.type)&&!G.hidden.has("e"+e.id)&&(!G.min2||e.src.length>1)&&(!ego||ego.has("e"+e.id)));
+ let E=[...st.entities].filter(e=>!G.hide.has(e.type)&&!G.hidden.has("e"+e.id)&&(!G.min2||e.src.length>1)&&(!ego||ego.has("e"+e.id))&&(!okSrc||e.src.some(i=>okSrc.has(i))));
  E.sort((a,b)=>b.src.length-a.src.length||b.conf-a.conf);G.total=E.length;if(G.cap&&!ego)E=E.slice(0,G.cap);
  const used=new Set(E.flatMap(e=>e.src));
- const nodes=st.sources.filter(s=>(!ego||ego.has("s"+s.id))&&!G.hidden.has("s"+s.id)&&(used.has(s.id)||!E.length||!G.min2)).map(s=>mk("s"+s.id,"src",host(s.url)+" #"+s.id,s)),edges=[];
- E.forEach(e=>{const n=mk("e"+e.id,e.type,e.value,e);nodes.push(n);e.src.forEach(i=>{const a=idx.get("s"+i);if(a)edges.push([a,n])})});
+ const nodes=st.sources.filter(s=>(!ego||ego.has("s"+s.id))&&!G.hidden.has("s"+s.id)&&(!okSrc||okSrc.has(s.id))&&(used.has(s.id)||!E.length||!G.min2)).map(s=>mk("s"+s.id,"src",host(s.url)+" #"+s.id,s)),edges=[];
+ E.forEach(e=>{const n=mk("e"+e.id,e.type,e.value,e);nodes.push(n);e.src.forEach(i=>{const a=idx.get("s"+i);if(a&&(!okSrc||okSrc.has(i)))edges.push([a,n])})});
  for(const n of nodes)n.deg=0;for(const[a,b]of edges){a.deg++;b.deg++}
  const fresh=nodes.some(n=>!old.has(n.id));G.nodes=nodes;G.edges=edges;if(G.sel&&!idx.has(G.sel.id))G.sel=null;else if(G.sel)G.sel=idx.get(G.sel.id);
- if(fresh)G.alpha=1;if(!old.size||ego)G.fit=true;graphBar();graphSide();loops();drawGraph()}
+ if(fresh)G.alpha=Math.max(G.alpha,G.until?.6:1);if(!old.size||ego&&!G.until)G.fit=true;if(G.noBar)graphTimeLabel();else graphBar();graphSide();loops();drawGraph()}
+function graphSpan(){const t=st.sources.map(fts).filter(Boolean);return t.length?[Math.min(...t),Math.max(...t)]:null}
+function graphTimeLabel(){const l=$("#gtl"),c=$("#gbar .gcnt");const n=G.nodes.filter(x=>x.t==="src").length;
+ if(l)l.textContent=G.until?`на ${new Date(G.until).toISOString().slice(0,16).replace("T"," ")} · источников ${n}`:"все даты";
+ if(c)c.textContent=`${G.nodes.length-n} сущностей`}
+let GPLAY=0;function graphPlay(){const sp=graphSpan();if(!sp)return;if(GPLAY){clearInterval(GPLAY);GPLAY=0;G.until=null;buildGraph();return}
+ let k=0;G.until=sp[0];G.noBar=true;buildGraph();G.noBar=false;graphBar();
+ GPLAY=setInterval(()=>{k++;G.until=sp[0]+(sp[1]-sp[0])*k/40;const r=$("#gtr");if(r)r.value=Math.round(k/40*1000);G.noBar=true;buildGraph();G.noBar=false;
+  if(k>=40){clearInterval(GPLAY);GPLAY=0;G.until=null;graphBar()}},150)}
 const rad=n=>(n.t==="src"?6:3.5)+Math.min(8,Math.sqrt(n.deg||0)*1.7);
 function graphStep(){const N=G.nodes,a=G.alpha,R=110,R2=R*R,grid=new Map(),key=(x,y)=>x*73856093^y*19349663;
  for(const n of N){const k=key(Math.floor(n.x/R),Math.floor(n.y/R));let c=grid.get(k);if(!c)grid.set(k,c=[]);c.push(n)}
@@ -2182,15 +2250,20 @@ function graphBar(){const el=$("#gbar");if(!el||!st)return;const types=[...new S
   ${G.focus?`<button class="ghost" data-gx="focus">Выйти из фокуса</button>`:""}
   ${G.hidden.size?`<button class="ghost" data-gx="unhide">Вернуть скрытые (${G.hidden.size})</button>`:""}
   ${!G.focus&&G.total>200?`<button class="ghost" data-gx="all">${G.cap?"Показать все":"Только 200 главных"}</button>`:""}
-  <button class="ghost" data-gx="fit">По размеру</button>`;
- icons(el)}
+  <button class="ghost" data-gx="fit">По размеру</button>
+  ${(()=>{const sp=graphSpan();if(!sp||sp[1]-sp[0]<60000)return"";const v=G.until?Math.round((G.until-sp[0])/(sp[1]-sp[0])*1000):1000;
+   return `<span class="gtime"><button class="ghost" data-gx="play">${GPLAY?"Стоп":"Воспроизвести"}</button><input type="range" id="gtr" min="0" max="1000" value="${v}" aria-label="Время"><span id="gtl"></span></span>`})()}`;
+ icons(el);graphTimeLabel()}
 $("#gbar").onclick=e=>{const b=e.target.closest("button");if(!b)return;
  if(b.dataset.gt){G.hide.has(b.dataset.gt)?G.hide.delete(b.dataset.gt):G.hide.add(b.dataset.gt);G.fit=true;buildGraph()}
  else if(b.dataset.g2){G.min2=!G.min2;G.fit=true;buildGraph()}
  else if(b.dataset.gx==="fit")graphFit();
  else if(b.dataset.gx==="all"){G.cap=G.cap?0:200;G.fit=true;buildGraph()}
  else if(b.dataset.gx==="focus")graphFocus(G.focus);
- else if(b.dataset.gx==="unhide"){G.hidden.clear();buildGraph()}};
+ else if(b.dataset.gx==="unhide"){G.hidden.clear();buildGraph()}
+ else if(b.dataset.gx==="play")graphPlay()};
+$("#gbar").oninput=e=>{if(e.target.id!=="gtr")return;const sp=graphSpan();if(!sp)return;const v=+e.target.value;
+ G.until=v>=1000?null:sp[0]+(sp[1]-sp[0])*v/1000;G.noBar=true;buildGraph();G.noBar=false};
 $("#gbar").onkeydown=e=>{if(e.target.id!=="gsearch"||e.key!=="Enter")return;const q=e.target.value.trim().toLowerCase();G.q=e.target.value;if(!q)return;
  let n=G.nodes.find(n=>n.l.toLowerCase().includes(q));
  if(!n){const ent=st.entities.find(x=>x.value.toLowerCase().includes(q));if(ent){G.focus="e"+ent.id;buildGraph();n=G.nodes.find(x=>x.id==="e"+ent.id)}}
@@ -2280,7 +2353,9 @@ document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeModal();closeM
 
 /* =================== ХРОНОЛОГИЯ =================== */
 async function renderTimeline(){if(!cur){$("#tline").innerHTML="";return}
- const ev=await api("timeline?case="+cur.id);
+ const [ev,ctr]=await Promise.all([api("timeline?case="+cur.id),api("contradictions?case="+cur.id).catch(()=>[])]);
+ setTimeout(()=>{const t=$("#tline");if(t&&ctr.length&&!t.querySelector(".ctrbox")){const d=document.createElement("div");d.className="flag warn ctrbox";d.style.marginLeft="-22px";
+  d.innerHTML=`<b>Найдено противоречий в датах: ${ctr.length}</b> <button class="ghost" style="margin-left:8px">Показать</button>`;d.querySelector("button").onclick=openContradictions;t.prepend(d)}},0);
  const K={archive:"архив",tool:"инструмент",fact:"факт"};
  $("#tline").innerHTML=ev.length?`<div class="toolnote" style="margin-left:-24px">Хронология собирается автоматически: даты архивации, даты публикации со страниц и даты из результатов инструментов
   (регистрация домена, выпуск сертификатов, первые снимки Wayback, создание аккаунтов…). Зелёные точки — факты, белые — результаты инструментов.</div>`+
@@ -2440,6 +2515,7 @@ const TOOLS=[
  {id:"ua_parse",cat:"Утилиты",tn:"Разбор User-Agent",td:"Браузер, система, устройство, бот или скрипт",ph:"строка User-Agent"},
  {id:"url_parse",cat:"Утилиты",tn:"Разбор URL",td:"Части адреса, Unicode-домен, трюки с @, подозрительные зоны и признаки атак",ph:"https://example.com/path?x=1"},
  {id:"password_gen",cat:"Утилиты",tn:"Генератор паролей",td:"Стойкие пароли и фразы-пароли на вашем компьютере",ph:"длина, например 24"},
+ {id:"photo_weather",cat:"Файлы и медиа",tn:"Погода на момент съёмки",td:"Облачность, осадки, температура и высота солнца в месте и времени фото: сходится ли с тем, что на снимке",ph:"51.13, 71.43 2025-07-15 14:30 или файл",file:1,accept:"image/*"},
  {id:"steam",cat:"OSINT: аккаунты",tn:"Steam",td:"Ник, SteamID64, имя, место, дата регистрации, VAC-бан. Ник, ссылка или SteamID64",ph:"ник или ссылка на профиль"},
  {id:"telegram_profile",cat:"OSINT: аккаунты",tn:"Telegram: профиль по нику",td:"Тип (человек, бот, канал, группа), имя, описание, фото. Номер телефона по нику не узнать",ph:"@username"},
  {id:"youtube",cat:"OSINT: аккаунты",tn:"YouTube-канал",td:"Название, описание, ID канала, подписчики и 10 последних видео",ph:"@канал, ссылка или ID UC…"},
@@ -2885,6 +2961,45 @@ async function chainAuto(e,t,q,saved){try{if(CHAIN_CASE!==cur.id)await loadChain
   CHAIN_CUR=(await api("chain",{action:"add",case:cur.id,kind:"tool",ref:String(saved.source),parent:es.id,title:`${t.tn}: ${q}`,
    note:`Результат сохранён как источник #${saved.source}. Новых связей: ${saved.entities||0}.`})).id;
   await loadChain()}catch(x){}}
+
+/* =================== 3.4: ОДИНАКОВЫЕ КАРТИНКИ И ПРОТИВОРЕЧИЯ =================== */
+function dhash(url){return new Promise(res=>{const im=new Image();im.onload=()=>{try{
+  const a=document.createElement("canvas");a.width=a.height=64;const ax=a.getContext("2d");ax.imageSmoothingQuality="high";ax.drawImage(im,0,0,64,64);
+  const c=document.createElement("canvas");c.width=9;c.height=8;const x=c.getContext("2d");x.imageSmoothingQuality="high";x.drawImage(a,0,0,9,8);
+  const d=x.getImageData(0,0,9,8).data,h=[];let m=0;
+  for(let y=0;y<8;y++)for(let i=0;i<8;i++){const p=(y*9+i)*4,q=p+4,g=d[p]*.299+d[p+1]*.587+d[p+2]*.114;m+=g;h.push(g>d[q]*.299+d[q+1]*.587+d[q+2]*.114?1:0)}
+  h.mean=m/64;res(h)}catch(e){res(null)}};im.onerror=()=>res(null);im.src=url})}
+const hamming=(a,b)=>{let n=0;for(let i=0;i<64;i++)n+=a[i]!==b[i];return n};
+async function openImageDupes(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Одинаковые картинки в кейсе",`<div class="hint">Скриншоты источников и картинки из результатов инструментов (аватары и т. п.) сравниваются по перцептивному хэшу:
+  одно и то же фото находится даже после обрезки, сжатия и смены размера.</div><div class="prog ind" style="margin:14px 0"><i></i></div><div class="pmsg" id="imsg">Собираю картинки кейса…</div><div id="ires"></div>`);
+ let r;try{r=await api("case_images?case="+cur.id)}catch(x){b.querySelector("#imsg").textContent=x.message;return}
+ const items=r.images;b.querySelector("#imsg").textContent=`Считаю хэши: ${items.length} картинок…`;
+ const tok=u=>u+(u.includes("?")?"&":"?")+"t="+T;
+ const hs=await Promise.all(items.map(it=>dhash(tok(it.url))));
+ const ok=items.map((it,i)=>({...it,h:hs[i]})).filter(x=>x.h);
+ const par=ok.map((_,i)=>i),find=i=>par[i]===i?i:(par[i]=find(par[i]));
+ for(let i=0;i<ok.length;i++)for(let j=i+1;j<ok.length;j++)if(hamming(ok[i].h,ok[j].h)<=10&&Math.abs(ok[i].h.mean-ok[j].h.mean)<=40)par[find(i)]=find(j);
+ const groups={};ok.forEach((x,i)=>(groups[find(i)]||(groups[find(i)]=[])).push(x));
+ const multi=Object.values(groups).filter(g=>g.length>1&&new Set(g.map(x=>x.origin||x.url)).size>1);
+ const pb=b.querySelector(".prog");if(pb)pb.remove();
+ b.querySelector("#imsg").textContent=`Проверено картинок: ${ok.length}${r.found_urls>r.checked_urls?` (из ${r.found_urls} адресов взяты первые ${r.checked_urls})`:""}. Групп совпадений: ${multi.length}.`;
+ b.querySelector("#ires").innerHTML=multi.length?multi.map((g,k)=>`<div class="igrp"><div class="row"><b>Совпадение ${k+1} · ${g.length} картинки</b><span class="grow"></span>
+   <button class="ghost" data-ig="${k}">В цепочку</button></div><div class="ithumbs">${g.map(x=>`<figure><img src="${esc(tok(x.url))}" alt="" loading="lazy">
+   <figcaption>${esc(x.label)}<br><span class="mu">источник #${x.source}</span></figcaption></figure>`).join("")}</div></div>`).join("")
+  :'<div class="empty" style="padding:30px"><b>Одинаковых картинок нет</b>Ни одна картинка не повторяется в разных источниках кейса.</div>';
+ b.onclick=e=>{const t=e.target.closest("[data-ig]");if(!t)return;const g=multi[+t.dataset.ig];closeModal();
+  chainFrom({kind:"conclusion",title:`Одна и та же картинка в ${g.length} местах`,note:g.map(x=>`${x.label} (источник #${x.source})`).join("\n")})}}
+async function openContradictions(){if(!cur)return toast("Сначала выберите кейс","bad");let r;
+ try{r=await api("contradictions?case="+cur.id)}catch(x){return toast(x.message,"bad")}
+ const b=modal("Противоречия в датах",`<div class="hint">Даты из страниц, WHOIS и RDAP, веб-архива и профилей аккаунтов сверяются между собой.
+  Каждая несостыковка — повод проверить вручную: подделка даты, смена владельца домена или ника.</div>
+  ${r.length?r.map((c,i)=>`<div class="flag warn ctr"><b>${esc(c["Вид"])}</b><div>${esc(c["Что не сходится"])}</div>
+   <div class="pmsg">${esc(c["Пояснение"])}</div><div class="row" style="margin-top:6px">${c["Источники"].map(id=>`<button class="ghost" data-cs="${id}">Источник #${id}</button>`).join("")}
+   <button class="ghost" data-cc="${i}">В цепочку</button></div></div>`).join("")
+  :'<div class="empty" style="padding:30px"><b>Противоречий не найдено</b>Чтобы проверка работала, сохраните в кейс WHOIS, RDAP или «Хронологию домена» и профили аккаунтов.</div>'}`);
+ b.onclick=e=>{const s_=e.target.closest("[data-cs]");if(s_){closeModal();SEL=+s_.dataset.cs;setTab("src");return}
+  const c=e.target.closest("[data-cc]");if(c){const x=r[+c.dataset.cc];closeModal();chainFrom({kind:"conclusion",title:x["Что не сходится"].slice(0,290),note:x["Пояснение"]})}}}
 
 /* =================== ПЕРЕСЕЧЕНИЯ КЕЙСОВ =================== */
 async function openIntersections(){const all=await api("intersections");

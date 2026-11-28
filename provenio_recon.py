@@ -1260,8 +1260,98 @@ def snowflake(q):
     return out
 
 
+WMO = {0: "ясно", 1: "преимущественно ясно", 2: "переменная облачность", 3: "пасмурно", 45: "туман", 48: "туман с изморосью",
+       51: "слабая морось", 53: "морось", 55: "сильная морось", 56: "ледяная морось", 57: "ледяная морось", 61: "слабый дождь",
+       63: "дождь", 65: "сильный дождь", 66: "ледяной дождь", 67: "ледяной дождь", 71: "слабый снег", 73: "снег",
+       75: "сильный снег", 77: "снежная крупа", 80: "ливень", 81: "ливень", 82: "сильный ливень", 85: "снегопад",
+       86: "сильный снегопад", 95: "гроза", 96: "гроза с градом", 99: "гроза с градом"}
+
+
+def _sun_elevation(lat, lon, when_utc):
+    """Высота солнца над горизонтом в градусах (приближение NOAA, точность ~0.5°)."""
+    doy = when_utc.timetuple().tm_yday
+    hour = when_utc.hour + when_utc.minute / 60
+    g = 2 * math.pi / 365 * (doy - 1 + (hour - 12) / 24)
+    eqt = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g) - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    decl = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g) - 0.006758 * math.cos(2 * g) + 0.000907 * math.sin(2 * g)
+            - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+    tst = hour * 60 + eqt + 4 * lon
+    ha = math.radians(tst / 4 - 180)
+    la = math.radians(lat)
+    cz = math.sin(la) * math.sin(decl) + math.cos(la) * math.cos(decl) * math.cos(ha)
+    return round(90 - math.degrees(math.acos(max(-1, min(1, cz)))), 1)
+
+
+def photo_weather(p):
+    """Погода и солнце в месте и времени съёмки: сверка того, что видно на фото, с историческими данными."""
+    lat = lon = when = None
+    src = "введено вручную"
+    if p.get("file"):
+        import provenio_osint as O
+        meta = O.file_meta(p)
+        g = meta.get("gps") or {}
+        lat, lon = g.get("lat"), g.get("lon")
+        dto = (meta.get("metadata") or {}).get("DateTimeOriginal") or (meta.get("metadata") or {}).get("DateTime")
+        if dto:
+            when = datetime.datetime.strptime(str(dto)[:16].replace(":", "-", 2), "%Y-%m-%d %H:%M")
+        src = "EXIF фото"
+        if lat is None or when is None:
+            raise ValueError("В файле нет GPS-координат или даты съёмки. Введите вручную: «широта, долгота ГГГГ-ММ-ДД ЧЧ:ММ»")
+    else:
+        m = re.search(r"(-?\d{1,2}(?:\.\d+)?)\s*[,; ]\s*(-?\d{1,3}(?:\.\d+)?)\s+(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}:\d{2}))?", p.get("q", ""))
+        if not m:
+            raise ValueError("Формат: «широта, долгота ГГГГ-ММ-ДД ЧЧ:ММ», например «51.13, 71.43 2025-07-15 14:30». Или выберите фото")
+        lat, lon = float(m.group(1)), float(m.group(2))
+        when = datetime.datetime.strptime(f"{m.group(3)} {m.group(4) or '12:00'}", "%Y-%m-%d %H:%M")
+    day = when.date().isoformat()
+    recent = (datetime.date.today() - when.date()).days < 60
+    base = "https://api.open-meteo.com/v1/forecast" if recent else "https://archive-api.open-meteo.com/v1/archive"
+    j = _json(f"{base}?latitude={lat}&longitude={lon}&start_date={day}&end_date={day}&timezone=auto"
+              "&hourly=cloud_cover,precipitation,rain,snowfall,weather_code,temperature_2m,is_day,wind_speed_10m"
+              "&daily=sunrise,sunset", timeout=25)
+    if not j or "hourly" not in j:
+        raise RuntimeError("Open-Meteo не вернул данные для этой даты и места")
+    h = j["hourly"]
+    key = when.strftime("%Y-%m-%dT%H:00")
+    i = h["time"].index(key) if key in h["time"] else min(range(len(h["time"])), key=lambda k: abs(int(h["time"][k][11:13]) - when.hour))
+    v = {k: (h[k][i] if h.get(k) else None) for k in ("cloud_cover", "precipitation", "rain", "snowfall", "weather_code", "temperature_2m", "is_day", "wind_speed_10m")}
+    off = j.get("utc_offset_seconds", 0)
+    elev = _sun_elevation(lat, lon, when - datetime.timedelta(seconds=off))
+    rise, sset = (j.get("daily", {}).get("sunrise") or [""])[0], (j.get("daily", {}).get("sunset") or [""])[0]
+    hints = []
+    if elev < -6:
+        hints.append("Ночь: солнце глубоко под горизонтом. Дневное фото с естественным светом в это время невозможно")
+    elif elev < 0:
+        hints.append("Сумерки: солнце уже или ещё за горизонтом, свет рассеянный, теней почти нет")
+    elif elev < 12:
+        hints.append(f"Солнце низко ({elev}°): тени длиннее предметов в {round(1 / math.tan(math.radians(max(elev, 1))), 1)} раза, тёплый свет")
+    else:
+        hints.append(f"Солнце на высоте {elev}°: тень от предмета примерно в {round(1 / math.tan(math.radians(elev)), 2)} его высоты")
+    cc = v["cloud_cover"]
+    if cc is not None and elev > 0:
+        if cc >= 85:
+            hints.append(f"Облачность {cc}%: резких теней и синего неба на фото быть не должно")
+        elif cc <= 20:
+            hints.append(f"Облачность {cc}%: небо ясное, тени должны быть чёткими")
+    if (v["snowfall"] or 0) > 0:
+        hints.append(f"Шёл снег ({v['snowfall']} см за час)")
+    elif (v["precipitation"] or 0) >= 0.2:
+        hints.append(f"Шли осадки ({v['precipitation']} мм за час): мокрые поверхности, зонты, капли на объективе")
+    t = v["temperature_2m"]
+    if t is not None:
+        hints.append(f"Температура {t} °C: " + ("зимняя одежда, возможен пар изо рта" if t < 0 else "лёгкая одежда" if t > 24 else "демисезонная одежда"))
+    return {"Источник данных о месте и времени": src, "Координаты": f"{lat}, {lon}", "Местное время": when.strftime("%Y-%m-%d %H:%M"),
+            "Часовой пояс": j.get("timezone"), "Погода": WMO.get(v["weather_code"], v["weather_code"]), "Облачность, %": cc,
+            "Осадки, мм/ч": v["precipitation"], "Снег, см/ч": v["snowfall"], "Температура, °C": t, "Ветер, км/ч": v["wind_speed_10m"],
+            "Высота солнца, °": elev, "Восход": rise.replace("T", " "), "Закат": sset.replace("T", " "),
+            "Что должно быть видно на фото": hints,
+            "Карта": f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=15/{lat}/{lon}",
+            "Источник погоды": "Open-Meteo (исторические данные ERA5 и метеостанции)"}
+
+
 # =============================================================== регистрация
 RECON_TOOLS = {
+    "photo_weather": photo_weather,
     "steam": lambda p: steam_user(p["q"]), "telegram_profile": lambda p: telegram_profile(p["q"]),
     "youtube": lambda p: youtube_channel(p["q"]), "minecraft": lambda p: minecraft_user(p["q"]),
     "roblox": lambda p: roblox_user(p["q"]), "tiktok": lambda p: tiktok_user(p["q"]), "snowflake": lambda p: snowflake(p["q"]),

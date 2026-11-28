@@ -943,6 +943,75 @@ class ChainTests(unittest.TestCase):
         self.assertEqual([(x["kind"], x["parent_id"]) for x in steps], [("note", None), ("conclusion", sid)])
 
 
+class UniqueV34Tests(unittest.TestCase):
+    """3.4: противоречия в датах, погода на момент съёмки, картинки кейса."""
+
+    def _tool(self, s, c, tool, q, result):
+        data = json.dumps({"tool": tool, "query": q, "result": result}).encode()
+        dg, fn = s._save_snapshot(data, "json")
+        s.db.execute("INSERT INTO sources(case_id,url,fetched,status,title,sha256,size,snapshot,kind,tool,query,ctype) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (c, f"tool://{tool}/{q}", "2026-01-10 10:00:00 UTC", "OK tool", tool,
+                                                          dg, len(data), fn, "tool", tool, q, "application/json"))
+        s.db.commit()
+
+    def _page(self, s, c, url, html_, fetched="2026-01-11 10:00:00 UTC"):
+        dg, fn = s._save_snapshot(html_.encode(), "html")
+        s.db.execute("INSERT INTO sources(case_id,url,fetched,status,title,sha256,size,snapshot,kind,ctype) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                     (c, url, fetched, "OK 200", "p", dg, len(html_), fn, "web", "text/html"))
+        s.db.commit()
+
+    def test_contradictions(self):
+        s = new_store()
+        c = s.add_case("Даты")
+        self._tool(s, c, "rdap", "shop.example", {"events": {"registration": "2025-06-01T00:00:00Z", "expiration": "2027-06-01T00:00:00Z"}})
+        self._tool(s, c, "domain_history", "shop.example",
+                   {"timeline": [{"date": "2019-03-02 00:00", "event": "Первый снимок в веб-архиве", "source": "Wayback"}]})
+        self._page(s, c, "https://shop.example/about", '<meta property="article:published_time" content="2018-05-05T10:00:00Z">')
+        self._page(s, c, "https://shop.example/news", '<time datetime="2030-01-01">x</time>')
+        kinds = sorted(r["Вид"] for r in P.contradictions(s, c))
+        self.assertEqual(kinds, ["Дата из будущего", "Домен сменил владельца", "Страница старше домена"])
+        s2 = new_store()
+        c2 = s2.add_case("Чисто")
+        self._tool(s2, c2, "rdap", "ok.example", {"events": {"registration": "2010-01-01T00:00:00Z", "expiration": "2027-01-01T00:00:00Z"}})
+        self._page(s2, c2, "https://ok.example/a", '<meta property="article:published_time" content="2020-05-05T10:00:00Z">')
+        self.assertEqual(P.contradictions(s2, c2), [], "окончание регистрации не должно считаться регистрацией")
+
+    def test_russian_date_keys(self):
+        self.assertTrue(P._DATE_KEYS.search("Создан"))
+        self.assertTrue(P._DATE_KEYS.search("Зарегистрирован"))
+        self.assertEqual(P.dates_in({"Создан": "2014-01-06"}), [("Создан", "2014-01-06 00:00")])
+
+    def test_photo_weather(self):
+        import provenio_recon as R
+        hours = [f"2025-07-15T{h:02d}:00" for h in range(24)]
+        fake = {"timezone": "Asia/Almaty", "utc_offset_seconds": 18000,
+                "hourly": {"time": hours, "cloud_cover": [100] * 24, "precipitation": [0.0] * 24, "rain": [0.0] * 24,
+                           "snowfall": [0.0] * 24, "weather_code": [3] * 24, "temperature_2m": [22.0] * 24, "is_day": [1] * 24,
+                           "wind_speed_10m": [5.0] * 24},
+                "daily": {"sunrise": ["2025-07-15T04:16"], "sunset": ["2025-07-15T20:23"]}}
+        orig = R._json
+        R._json = lambda *a, **k: fake
+        try:
+            r = R.photo_weather({"q": "51.13, 71.43 2025-07-15 14:30"})
+        finally:
+            R._json = orig
+        self.assertEqual(r["Погода"], "пасмурно")
+        self.assertTrue(40 < r["Высота солнца, °"] < 62)
+        self.assertTrue(any("резких теней" in h for h in r["Что должно быть видно на фото"]))
+        night = R._sun_elevation(55.75, 37.62, __import__("datetime").datetime(2025, 12, 21, 20, 0))
+        self.assertLess(night, -30)
+        with self.assertRaises(ValueError):
+            R.photo_weather({"q": "где-то вчера"})
+
+    def test_ui_has_new_analysis(self):
+        import provenio_ui as U
+        for part in ("function openImageDupes", "function openContradictions", "function graphPlay", 'id="gtr"', '{id:"photo_weather",'):
+            self.assertIn(part, U.PAGE)
+        cid = U.S.add_case("Пустой для анализа")
+        self.assertEqual(U.api("contradictions", {"case": [str(cid)]}, {}), [])
+        self.assertEqual(U.api("case_images", {"case": [str(cid)]}, {})["images"], [])
+
+
 class ReconTests(unittest.TestCase):
     """3.2: проверки защищённости сайтов и разведка — разбор ответов без сети (ответ сервера подменяется)."""
 

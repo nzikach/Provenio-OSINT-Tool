@@ -38,7 +38,7 @@ import urllib.error
 from html.parser import HTMLParser
 
 APP_NAME = "Provenio"
-APP_VERSION = "3.3.0"
+APP_VERSION = "3.4.0"
 FROZEN = getattr(sys, "frozen", False)
 BASE_DIR = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 # каталог с ресурсами (в exe PyInstaller распаковывает их во временную папку)
@@ -1044,6 +1044,124 @@ class Store:
         return out
 
 
+# ----------------------------------------------------------------- противоречия в датах кейса
+_REG_KEY = re.compile(r"registration|creation|created|createdat|joined|membersince|регистрац|зарегистр|создан|в steam с", re.I)
+_NOT_REG = re.compile(r"expir|оконч|истека|transfer|перенос|изменен|change|update|last|valid|действует", re.I)
+_FIRST_SEEN = re.compile(r"первый снимок|first snapshot|wayback.*first|first.*wayback", re.I)
+ACCOUNT_TOOLS = {"github", "steam", "keybase", "bluesky", "gitlab_user", "hn_user", "roblox", "tiktok", "codeberg", "chess",
+                 "dockerhub", "telegram_profile", "gravatar_user", "minecraft", "npm_user", "username"}
+
+
+def _date_pairs(d, out, depth=0):
+    """Пары (ключ или название события, значение) из результата инструмента."""
+    if depth > 6 or len(out) > 600:
+        return out
+    if isinstance(d, dict):
+        if isinstance(d.get("date"), str) and isinstance(d.get("event"), str):
+            out.append((d["event"], d["date"]))
+        for k, v in d.items():
+            if isinstance(v, str):
+                out.append((str(k), v))
+            elif isinstance(v, (int, float)) and re.search(r"created|joined", str(k), re.I) and v > 9e8:
+                ts = v / 1000 if v > 1e11 else v
+                out.append((str(k), dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%d %H:%M")))
+            else:
+                _date_pairs(v, out, depth + 1)
+    elif isinstance(d, list):
+        for v in d[:150]:
+            _date_pairs(v, out, depth + 1)
+    return out
+
+
+def _days(a, b):
+    f = lambda x: dt.datetime.strptime(x[:16], "%Y-%m-%d %H:%M")
+    return (f(a) - f(b)).total_seconds() / 86400
+
+
+def contradictions(store, case_id):
+    """Несостыковки дат: страница старше домена, домен сменил владельца, аккаунт моложе своего упоминания,
+    дата на странице в будущем. Каждая находка — с обеими датами, источниками и объяснением."""
+    srcs = store.sources(case_id)
+    reg, first_seen, acct, pages, out = {}, {}, {}, [], []
+
+    def keep_min(dct, key, date, sid):
+        if key and (key not in dct or date < dct[key][0]):
+            dct[key] = (date, sid)
+    for s in srcs:
+        data = store.snapshot_bytes(s)
+        if not data:
+            continue
+        if s.get("kind") == "tool":
+            try:
+                payload = json.loads(data.decode("utf-8")).get("result")
+            except ValueError:
+                continue
+            q = (s.get("query") or "").strip().lower()
+            dom_q = q.split("@")[-1]
+            dom = dom_q if (RE_DOMAIN.fullmatch(dom_q) and " " not in q and s.get("tool") not in ACCOUNT_TOOLS) else None
+            for k, v in _date_pairs(payload, []):
+                d = parse_date(v) if isinstance(v, str) else None
+                if not d:
+                    continue
+                if dom and _FIRST_SEEN.search(k):
+                    keep_min(first_seen, dom, d, s["id"])
+                elif _REG_KEY.search(k) and not _NOT_REG.search(k):
+                    if dom:
+                        keep_min(reg, dom, d, s["id"])
+                    elif s.get("tool") in ACCOUNT_TOOLS and q:
+                        keep_min(acct, q.lstrip("@").split("/")[-1], d, s["id"])
+        else:
+            host = host_of(s.get("final_url") or s["url"])
+            fetched = iso_from_store(s["fetched"])
+            for lab, d in html_dates(data.decode("utf-8", "replace")):
+                pages.append((host, d, lab, s["id"], fetched))
+            pages.append((host, fetched, "Архивировано", s["id"], fetched))
+
+    def reg_of(host):
+        best = None
+        for dom, v in reg.items():
+            if host == dom or host.endswith("." + dom):
+                if best is None or len(dom) > len(best[0]):
+                    best = (dom, v)
+        return best
+    seen = set()
+    for host, d, lab, sid, fetched in pages:
+        r = reg_of(host)
+        if r and _days(r[1][0], d) > 1:
+            if lab == "Архивировано":
+                key = ("rearch", r[0], sid)
+                what = (f"Страница {host} архивирована {d[:10]}, а домен {r[0]} зарегистрирован {r[1][0][:10]}",
+                        "Домен перерегистрировали после того, как страницу сохранили: сейчас у него, скорее всего, другой владелец.")
+            else:
+                key = ("old", r[0], sid, lab)
+                what = (f"На странице {host} стоит дата «{lab}» {d[:10]} — раньше регистрации домена {r[0]} ({r[1][0][:10]})",
+                        "Дата на странице подделана, или домен сменил владельца, или страницу перенесли со старого сайта.")
+            if key not in seen:
+                seen.add(key)
+                out.append({"Вид": "Страница старше домена", "Что не сходится": what[0], "Дата 1": d,
+                            "Дата 2": r[1][0], "Источники": sorted({sid, r[1][1]}), "Пояснение": what[1]})
+        if lab != "Архивировано" and _days(d, fetched) > 2:
+            out.append({"Вид": "Дата из будущего", "Что не сходится": f"На странице {host} дата «{lab}» {d[:10]} — позже, чем страницу сохранили ({fetched[:10]})",
+                        "Дата 1": d, "Дата 2": fetched, "Источники": [sid],
+                        "Пояснение": "Так бывает при ошибке на сайте, отложенной публикации или подделке даты."})
+    for dom, (fs, sid) in first_seen.items():
+        if dom in reg and _days(reg[dom][0], fs) > 30:
+            out.append({"Вид": "Домен сменил владельца", "Что не сходится": f"Веб-архив видел {dom} уже {fs[:10]}, а текущая регистрация — {reg[dom][0][:10]}",
+                        "Дата 1": fs, "Дата 2": reg[dom][0], "Источники": sorted({sid, reg[dom][1]}),
+                        "Пояснение": "Домен существовал раньше и был зарегистрирован заново: старые страницы принадлежали другому владельцу."})
+    ents = store.entities(case_id)
+    fetched_of = {s["id"]: iso_from_store(s["fetched"]) for s in srcs}
+    for nick, (created, sid) in acct.items():
+        seen_at = [fetched_of[x["id"]] for e in ents if e["type"] == "account" and e["value"].split(":")[-1].lower() == nick
+                   for x in e["sources"] if x["id"] != sid and x["id"] in fetched_of]
+        if seen_at and _days(created, min(seen_at)) > 1:
+            out.append({"Вид": "Аккаунт моложе своего упоминания", "Что не сходится":
+                        f"Аккаунт «{nick}» создан {created[:10]}, а в кейсе он встречается уже {min(seen_at)[:10]}",
+                        "Дата 1": min(seen_at), "Дата 2": created, "Источники": [sid],
+                        "Пояснение": "Ник освободили и заняли снова: сейчас под ним, скорее всего, другой человек."})
+    return out
+
+
 def confidence(sources):
     """Достоверность 0-100: независимые домены с учётом надёжности источника.
     Один домен считается один раз (берём максимальную надёжность)."""
@@ -1119,7 +1237,8 @@ def diff_lines(la, lb, context=2):
 
 _RE_ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?")
 _DATE_KEYS = re.compile(r"date|time|created|updated|expir|valid|registr|first|last|seen|"
-                        r"publish|modified|issued|changed|since|birth", re.I)
+                        r"publish|modified|issued|changed|since|birth|joined|"
+                        r"дата|созда|зарегистр|регистрац|истекает|изменён|впервые|последний раз|в steam с|был в сети|действует до", re.I)
 
 
 def parse_date(v):
