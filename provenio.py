@@ -38,7 +38,7 @@ import urllib.error
 from html.parser import HTMLParser
 
 APP_NAME = "Provenio"
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.3.0"
 FROZEN = getattr(sys, "frozen", False)
 BASE_DIR = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 # каталог с ресурсами (в exe PyInstaller распаковывает их во временную папку)
@@ -433,6 +433,9 @@ class Store:
             id INTEGER PRIMARY KEY, case_id INTEGER, created TEXT, kind TEXT, subject TEXT, digest TEXT,
             proof BLOB, status TEXT DEFAULT 'pending', height INTEGER, block_time TEXT);
         CREATE TABLE IF NOT EXISTS ach(case_id INTEGER PRIMARY KEY, data TEXT, updated TEXT);
+        CREATE TABLE IF NOT EXISTS chain(
+            id INTEGER PRIMARY KEY, case_id INTEGER, parent_id INTEGER, kind TEXT, ref TEXT DEFAULT '',
+            title TEXT, note TEXT DEFAULT '', created TEXT);
         """)
         # миграция схемы 1.x -> 2.x: новые поля источников
         have = {r[1] for r in self.db.execute("PRAGMA table_info(sources)")}
@@ -696,6 +699,71 @@ class Store:
             self.db.execute("DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM links)")
             self.db.commit()
             self.audit("source_deleted", f"id={sid}")
+
+    # --- цепочка расследования: шаги «что нашли → где → куда это привело»
+    CHAIN_KINDS = ("entity", "source", "tool", "note", "conclusion")
+
+    def chain(self, case_id):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT id, parent_id, kind, ref, title, note, created FROM chain WHERE case_id=? ORDER BY id", (case_id,))]
+
+    def _chain_step(self, sid):
+        r = self.db.execute("SELECT id, case_id, parent_id, title FROM chain WHERE id=?", (sid,)).fetchone()
+        if not r:
+            raise ValueError("Шаг цепочки не найден")
+        return r
+
+    def chain_add(self, case_id, kind, title, note="", parent_id=None, ref=""):
+        if kind not in self.CHAIN_KINDS:
+            raise ValueError("Неизвестный вид шага")
+        title = " ".join(str(title or "").split())[:300]
+        if not title:
+            raise ValueError("Пустое название шага")
+        with self.lock:
+            if parent_id is not None and self._chain_step(parent_id)["case_id"] != case_id:
+                raise ValueError("Шаг-родитель из другого кейса")
+            cur = self.db.execute(
+                "INSERT INTO chain(case_id,parent_id,kind,ref,title,note,created) VALUES(?,?,?,?,?,?,?)",
+                (case_id, parent_id, kind, str(ref or "")[:64], title, str(note or "")[:4000], now_iso()))
+            self.db.commit()
+            self.audit("chain_step_added", f"кейс {case_id}, шаг {cur.lastrowid}: {kind} «{title}»")
+            return cur.lastrowid
+
+    def chain_update(self, sid, title=None, note=None, parent_id=0, kind=None):
+        with self.lock:
+            step = self._chain_step(sid)
+            if title is not None:
+                title = " ".join(str(title).split())[:300]
+                if not title:
+                    raise ValueError("Пустое название шага")
+                self.db.execute("UPDATE chain SET title=? WHERE id=?", (title, sid))
+            if note is not None:
+                self.db.execute("UPDATE chain SET note=? WHERE id=?", (str(note)[:4000], sid))
+            if kind is not None:
+                if kind not in self.CHAIN_KINDS:
+                    raise ValueError("Неизвестный вид шага")
+                self.db.execute("UPDATE chain SET kind=? WHERE id=?", (kind, sid))
+            if parent_id != 0:                       # 0 — не менять, None — сделать началом цепочки
+                p = parent_id
+                while p is not None:                 # нельзя сделать шаг продолжением самого себя
+                    if p == sid:
+                        raise ValueError("Так получится замкнутый круг: шаг не может идти после самого себя")
+                    pr = self._chain_step(p)
+                    if pr["case_id"] != step["case_id"]:
+                        raise ValueError("Шаг-родитель из другого кейса")
+                    p = pr["parent_id"]
+                self.db.execute("UPDATE chain SET parent_id=? WHERE id=?", (parent_id, sid))
+            self.db.commit()
+            self.audit("chain_step_updated", f"шаг {sid}")
+
+    def chain_delete(self, sid):
+        with self.lock:
+            step = self._chain_step(sid)
+            self.db.execute("UPDATE chain SET parent_id=? WHERE parent_id=?", (step["parent_id"], sid))
+            self.db.execute("DELETE FROM chain WHERE id=?", (sid,))
+            self.db.commit()
+            self.audit("chain_step_deleted", f"шаг {sid} «{step['title']}»")
 
     def snapshot_bytes(self, s):
         if not s or not s.get("snapshot"):
@@ -1454,8 +1522,32 @@ def save_settings(s):
 
 
 # ----------------------------------------------------------------- отчёт
+_CHAIN_LABEL = {"entity": "Находка", "source": "Источник", "tool": "Инструмент", "note": "Заметка", "conclusion": "Вывод"}
+
+
+def chain_report_html(steps):
+    """Цепочка расследования для отчёта: вложенный список шагов."""
+    if not steps:
+        return ""
+    e = html.escape
+    ids = {s["id"] for s in steps}
+    kids = {}
+    for s in steps:
+        kids.setdefault(s["parent_id"] if s["parent_id"] in ids else None, []).append(s)
+
+    def branch(pid):
+        items = kids.get(pid, [])
+        if not items:
+            return ""
+        return "<ul>" + "".join(
+            f"<li><b>{_CHAIN_LABEL.get(s['kind'], s['kind'])}:</b> {e(s['title'])} <small>{e(s['created'])}</small>"
+            + (f"<br><small>{e(s['note'])}</small>" if s.get("note") else "") + branch(s["id"]) + "</li>" for s in items) + "</ul>"
+    return "<h2>Цепочка расследования</h2>" + branch(None)
+
+
 def build_report(store, case):
     srcs, ents = store.sources(case["id"]), store.entities(case["id"])
+    chain_html = chain_report_html(store.chain(case["id"]))
     atts = store.attachments(case["id"])
     ok, bad = store.verify_snapshots(case["id"])
     chain_ok, broken = store.verify_audit()
@@ -1483,7 +1575,7 @@ vertical-align:top;text-align:left}}th{{background:#f0f2f5}}code{{font-size:11px
 <p>Создан: {e(now_iso())}. Кейс открыт: {e(case['created'])}.</p>
 <p>Целостность снимков: <b class="{'ok' if not bad else 'bad'}">{ok} подтверждено, {len(bad)} нарушено</b>.
 Журнал аудита: <b class="{'ok' if chain_ok else 'bad'}">{'цепочка цела' if chain_ok else f'нарушена в записи {broken}'}</b>.</p>
-<h2>Источники</h2><table><tr><th>#</th><th>URL</th><th>Получен</th><th>Статус</th>
+{chain_html}<h2>Источники</h2><table><tr><th>#</th><th>URL</th><th>Получен</th><th>Статус</th>
 <th>Надёжность</th><th>SHA-256 снимка</th><th>Заметка</th></tr>{rows_s}</table>
 <h2>Сущности и достоверность</h2><table><tr><th>Тип</th><th>Значение</th><th>Достоверность</th>
 <th>Источники</th></tr>{rows_e}</table>

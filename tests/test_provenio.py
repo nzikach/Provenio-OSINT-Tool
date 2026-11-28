@@ -900,6 +900,49 @@ class PeopleTests(unittest.TestCase):
         self.assertIn("Саша", v["Уменьшительные и международные"])
 
 
+class ChainTests(unittest.TestCase):
+    """3.3: цепочка расследования — шаги, родители, защита от циклов, журнал аудита, отчёт."""
+
+    def test_chain_steps(self):
+        s = new_store()
+        c = s.add_case("Цепочка")
+        a = s.chain_add(c, "entity", "Email: a@b.ru", ref="5")
+        b = s.chain_add(c, "tool", "Gravatar: a@b.ru", note="нашли имя", parent_id=a)
+        x = s.chain_add(c, "conclusion", "Это Иван", parent_id=b)
+        with self.assertRaises(ValueError):
+            s.chain_update(a, parent_id=x)                 # замкнутый круг
+        with self.assertRaises(ValueError):
+            s.chain_add(c, "магия", "x")
+        with self.assertRaises(ValueError):
+            s.chain_add(c, "note", "   ")
+        other = s.add_case("Другой")
+        with self.assertRaises(ValueError):
+            s.chain_add(other, "note", "чужой родитель", parent_id=a)
+        s.chain_update(x, title="Это Иван Петров", note="подтверждено")
+        s.chain_delete(b)                                   # продолжение переходит к предыдущему шагу
+        steps = {r["id"]: r for r in s.chain(c)}
+        self.assertEqual(steps[x]["parent_id"], a)
+        self.assertEqual(steps[x]["title"], "Это Иван Петров")
+        acts = [r["action"] for r in s.db.execute("SELECT action FROM audit")]
+        for act in ("chain_step_added", "chain_step_updated", "chain_step_deleted"):
+            self.assertIn(act, acts)
+        self.assertTrue(s.verify_audit()[0])
+        html_ = P.chain_report_html(s.chain(c))
+        self.assertIn("Цепочка расследования", html_)
+        self.assertIn("Это Иван Петров", html_)
+        self.assertEqual(P.chain_report_html([]), "")
+
+    def test_chain_api_and_ui(self):
+        import provenio_ui as U
+        for part in ('data-t="chain"', 'id="p-chain"', "function chainAuto", "chainAuto(e,t,q,fin.saved)", 'id="gside"', 'id="gbar"'):
+            self.assertIn(part, U.PAGE)
+        cid = U.S.add_case("API цепочки")
+        sid = U.api("chain", {}, {"action": "add", "case": cid, "kind": "note", "title": "Начало"})["id"]
+        U.api("chain", {}, {"action": "add", "case": cid, "kind": "conclusion", "title": "Вывод", "parent": sid})
+        steps = U.api("chain", {"case": [str(cid)]}, {})
+        self.assertEqual([(x["kind"], x["parent_id"]) for x in steps], [("note", None), ("conclusion", sid)])
+
+
 class ReconTests(unittest.TestCase):
     """3.2: проверки защищённости сайтов и разведка — разбор ответов без сети (ответ сервера подменяется)."""
 
@@ -985,6 +1028,9 @@ class ReconTests(unittest.TestCase):
             self.R.osv_check("lodash 1.0")
         with self.assertRaises(ValueError):
             self.R.cve_poc("log4j")
+        sf = self.R.snowflake("80351110224678912")
+        self.assertEqual(sf["Если это Discord"], "2015-08-10 17:26:37 UTC")
+        self.assertEqual(self.R.snowflake("1590000000000000000")["Если это X / Twitter"], "2022-11-08 15:15:15 UTC")
 
 
 if __name__ == "__main__":

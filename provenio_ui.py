@@ -680,6 +680,23 @@ def api(path, q, body):
         return {"id": S.add_case(name)}
     if path == "state":
         return state(int(qv("case")))
+    if path == "chain":
+        act = (body or {}).get("action")
+        if not act:
+            return S.chain(int(qv("case")))
+        pid = body.get("parent")
+        pid = int(pid) if pid not in (None, "", 0, "0") else None
+        if act == "add":
+            return {"id": S.chain_add(int(body["case"]), str(body.get("kind", "note")), body.get("title", ""),
+                                      body.get("note", ""), pid, str(body.get("ref", "")))}
+        if act == "update":
+            S.chain_update(int(body["id"]), title=body.get("title"), note=body.get("note"), kind=body.get("kind"),
+                           parent_id=pid if "parent" in body else 0)
+            return {}
+        if act == "delete":
+            S.chain_delete(int(body["id"]))
+            return {}
+        raise ValueError("Неизвестное действие с цепочкой")
     if path == "add":
         sid, status = S.add_source(int(body["case"]), str(body["url"])[:2000], capture=capture_fn())
         return {"id": sid, "status": status, "attachments": len(S.attachments(int(body["case"])).get(sid, []))}
@@ -1433,6 +1450,42 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
 #cv,#gcv{width:100%;height:100%;display:block;cursor:grab;touch-action:none}
 .legend{position:absolute;left:12px;bottom:10px;background:rgba(13,13,13,.9);border:1px solid var(--line);border-radius:var(--r);padding:5px 10px;display:flex;gap:14px;font-size:11.5px;color:var(--mu);pointer-events:none;flex-wrap:wrap;align-items:center}
 .legend span{display:inline-flex;align-items:center;gap:6px}
+.gbar{position:absolute;left:12px;top:12px;right:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;pointer-events:none;z-index:2}
+.gbar>*{pointer-events:auto}
+.gbar .gs{flex:0 0 230px;height:30px;background:rgba(13,13,13,.95)}
+.gbar .gf{display:flex;gap:4px;flex-wrap:wrap}
+.gbar .fc,.gbar .fc.on{height:28px;padding:0 9px;font-size:12px;background:rgba(13,13,13,.95);color:var(--tx);border-color:var(--line2)}
+.gbar .fc i{width:7px;height:7px;border-radius:50%;display:inline-block}
+.gbar .fc:not(.on){color:var(--mu2);text-decoration:line-through}.gbar .fc:not(.on) i{opacity:.35}
+.gbar .fc[data-g2]:not(.on){text-decoration:none;color:var(--mu)}.gbar .fc[data-g2].on{background:var(--ac);color:var(--ac-tx);border-color:var(--ac)}
+.gbar .gcnt{font-size:12px;color:var(--mu);background:rgba(13,13,13,.95);border:1px solid var(--line);border-radius:var(--r);padding:5px 9px}
+.gbar .ghost{height:28px;padding:0 10px;font-size:12px;background:rgba(13,13,13,.95)}
+.gside{position:absolute;right:12px;top:56px;bottom:50px;width:300px;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:8px;
+ background:rgba(13,13,13,.97);z-index:2;animation:pop .16s var(--ease)}
+.gsh{display:flex;align-items:center;justify-content:space-between}
+.gst{font-size:14px;font-weight:600;word-break:break-word;line-height:1.35}
+.gside .u2{color:var(--mu);font-size:12px;word-break:break-all}
+.gmeta{font-size:12px;color:var(--mu)}
+.gacts{display:flex;gap:6px;flex-wrap:wrap}.gacts .btn,.gacts .ghost{height:30px;padding:0 10px;font-size:12.5px}
+.gitem{display:flex;gap:8px;align-items:center;width:100%;text-align:left;background:none;border:0;color:var(--tx);font:13px var(--font);
+ padding:5px 6px;border-radius:5px;cursor:pointer;min-height:28px}
+.gitem:hover{background:var(--raised)}.gitem i{width:7px;height:7px;border-radius:50%;flex:0 0 7px}
+.gitem span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chbar{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;margin-bottom:16px}
+.chbar .hint{max-width:640px;margin-top:3px}
+.ctree{display:flex;flex-direction:column;gap:10px}
+.cnode{position:relative}
+.ckids{margin:10px 0 0 22px;padding-left:20px;border-left:1px solid var(--line2);display:flex;flex-direction:column;gap:10px}
+.ckids>.cnode::before{content:"";position:absolute;left:-20px;top:22px;width:18px;border-top:1px solid var(--line2)}
+.ccard{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--line2);border-radius:var(--r2);padding:10px 12px;
+ max-width:780px;cursor:pointer;transition:border-color .15s,background-color .15s;animation:rise .25s var(--ease) both}
+.ccard:hover{border-color:var(--line2)}.ccard.cur{border-color:#5a5a5a;background:var(--raised)}
+.ccard.k-entity{border-left-color:#8fb8f0}.ccard.k-source{border-left-color:#f2f2f2}.ccard.k-tool{border-left-color:#e6c15a}
+.ccard.k-note{border-left-color:var(--mu2)}.ccard.k-conclusion{border-left-color:var(--ok)}
+.chd{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:var(--mu)}
+.ckind{font-weight:600}.ctl{display:block;margin-top:3px;font-weight:600;word-break:break-word}
+.cnote{font-size:12.5px;color:var(--mu);margin-top:4px;white-space:pre-wrap;word-break:break-word}
+.cact{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.cact .ghost{height:28px;padding:0 10px;font-size:12px}
 .gctl{position:absolute;right:12px;top:12px;display:flex;gap:6px;align-items:center;font-size:12px;color:var(--mu);background:rgba(13,13,13,.92);border:1px solid var(--line);border-radius:var(--r);padding:4px 4px 4px 10px}
 .gctl .ghost{height:28px;padding:0 10px;font-size:12px}.legend i{width:8px;height:8px;border-radius:50%;display:inline-block}
 .legend i.sq{border-radius:2px}
@@ -1449,12 +1502,12 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
 .ginfo{position:absolute;right:12px;top:12px;width:300px;padding:14px;display:none;background:rgba(13,13,13,.96);max-height:calc(100% - 24px);overflow:auto}
 .ginfo.show{display:block;animation:pop .18s var(--ease)}
 .ginfo h4{font-size:14px;margin-bottom:6px;display:flex;gap:8px;align-items:center}
-.ginfo h4 .x,.modal h3 .x{margin-left:auto;cursor:pointer;color:var(--mu);background:none;border:0;width:28px;height:28px;border-radius:5px;
+.ginfo h4 .x,.modal h3 .x,.gsh .x{margin-left:auto;cursor:pointer;color:var(--mu);background:none;border:0;width:28px;height:28px;border-radius:5px;
  display:grid;place-items:center;font-size:0;flex:0 0 28px;transition:background-color .15s,color .15s}
-.ginfo h4 .x::before,.modal h3 .x::before{content:"";width:12px;height:12px;background:
+.ginfo h4 .x::before,.modal h3 .x::before,.gsh .x::before{content:"";width:12px;height:12px;background:
  linear-gradient(45deg,transparent 45%,currentColor 45%,currentColor 55%,transparent 55%),
  linear-gradient(-45deg,transparent 45%,currentColor 45%,currentColor 55%,transparent 55%)}
-.ginfo h4 .x:hover,.modal h3 .x:hover{background:var(--raised);color:var(--tx)}
+.ginfo h4 .x:hover,.modal h3 .x:hover,.gsh .x:hover{background:var(--raised);color:var(--tx)}
 .gcoord{position:absolute;right:14px;bottom:10px;font:11px var(--mono);color:var(--mu2);pointer-events:none;text-align:right}
 .gcred{position:absolute;left:14px;bottom:10px;font-size:11px;color:var(--mu2);pointer-events:none}
 
@@ -1707,6 +1760,8 @@ label.f input{height:36px}
  #p-graph,#p-globe,body.notcase #p-globe{height:68vh;min-height:360px}
  .ghud{width:auto;left:8px;right:8px;top:8px;max-height:46%;padding:10px 12px;gap:6px}
  .ghud.min>:not(.gtitle){display:none}
+ .gbar .gs{flex:1 1 100%}.gside{left:8px;right:8px;width:auto;top:auto;bottom:8px;max-height:55%}
+ .ckids{margin-left:8px;padding-left:12px}.ckids>.cnode::before{left:-12px;width:10px}.chbar{flex-direction:column}
  .ginfo{width:auto;left:8px;right:8px;top:auto;bottom:8px;max-height:55%}
  .gcred{display:none}.gcoord{bottom:auto;top:8px;right:14px}
  .modal-bg{place-items:end center}
@@ -1749,6 +1804,7 @@ label.f input{height:36px}
    <button class="tab on" data-t="src"><svg class="i" data-i="file"></svg>Источники<span class="c" id="c-src"></span></button>
    <button class="tab" data-t="ents"><svg class="i" data-i="tag"></svg>Сущности<span class="c" id="c-ents"></span></button>
    <button class="tab" data-t="graph"><svg class="i" data-i="graph"></svg>Граф связей</button>
+   <button class="tab" data-t="chain"><svg class="i" data-i="chain"></svg>Цепочка<span class="c" id="c-chain"></span></button>
    <button class="tab" data-t="time"><svg class="i" data-i="clock"></svg>Хронология</button>
    <button class="tab" data-t="audit"><svg class="i" data-i="audit"></svg>Журнал аудита</button>
   </nav>
@@ -1797,11 +1853,10 @@ label.f input{height:36px}
   <div class="panel on" id="p-src"></div>
   <div class="panel" id="p-ents"><div class="chips" id="chips"></div><div id="ents"></div></div>
   <div class="panel" id="p-graph"><canvas id="cv"></canvas>
-   <div class="gctl"><span id="gcount"></span><button class="ghost" id="gall" hidden>Показать все</button><button class="ghost" id="gfit">По размеру</button></div>
-   <div class="legend"><span><i class="sq" style="background:#f2f2f2"></i>источник</span><span><i style="background:#e8a07a"></i>email</span><span><i style="background:#7bd88f"></i>телефон</span>
-   <span><i style="background:#8fb8f0"></i>домен</span><span><i style="background:#f0c674"></i>IP</span><span><i style="background:#f08a8a"></i>аккаунт</span><span><i style="background:#8a8a8a"></i>файл</span>
-   <span>клик по узлу — инструменты · колесо — масштаб · двойной клик — по размеру</span></div></div>
+   <div class="gbar" id="gbar"></div><aside class="gside card" id="gside" hidden></aside>
+   <div class="legend"><span>клик — карточка узла · двойной клик — фокус на окружении · колесо — масштаб · перетаскивание — сдвиг</span></div></div>
   <div class="panel" id="p-time"><div class="tl tl2" id="tline"></div></div>
+  <div class="panel" id="p-chain"></div>
   <div class="panel" id="p-tools">
    <div class="ttop"><input id="tsearch" placeholder="Поиск инструмента" aria-label="Поиск инструмента">
     <label><input type="checkbox" id="autosave">Сразу сохранять результаты в кейс</label>
@@ -1881,11 +1936,12 @@ const IC={file:'<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h1
  search:'<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.4-4.4"/>',
  more:'<circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/>',
  cross:'<circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/>',
- shield:'<path d="M12 3.5l7 2.8v5.2c0 4.3-3 7.6-7 9-4-1.4-7-4.7-7-9V6.3z"/>'};
+ shield:'<path d="M12 3.5l7 2.8v5.2c0 4.3-3 7.6-7 9-4-1.4-7-4.7-7-9V6.3z"/>',
+ chain:'<rect x="3.5" y="3.5" width="7" height="5" rx="1"/><rect x="13.5" y="15.5" width="7" height="5" rx="1"/><path d="M7 8.5v5a2 2 0 0 0 2 2h4.5"/>'};
 const ico=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${IC[n]||""}</svg>`;
 function icons(root){(root||document).querySelectorAll("svg[data-i]").forEach(v=>{v.setAttribute("viewBox","0 0 24 24");v.setAttribute("aria-hidden","true");v.innerHTML=IC[v.dataset.i]||"";v.removeAttribute("data-i")})}
 icons();
-const CASE_TABS=["src","ents","graph","time","audit"];
+const CASE_TABS=["src","ents","graph","chain","time","audit"];
 const TL={email:"Email",phone:"Телефон",domain:"Домен",ip:"IP",account:"Аккаунт",file:"Файл"};
 let T=PAGE_T,ME=null,STARTED=false;
 let cases=[],cur=null,st=null,tab="src",ef="all",eq="";
@@ -1900,13 +1956,13 @@ function num(el,to){const f=+el.dataset.v||0;el.dataset.v=to;const t0=performanc
 function moveInk(){const b=$(".tab.on"),k=$("#ink");if(!b||!k)return;k.style.opacity=b.offsetParent?1:0;k.style.transform="translateY("+b.offsetTop+"px)"}
 function setTab(t){tab=t;$$(".tab,.mnav button").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
  document.body.classList.toggle("notcase",!CASE_TABS.includes(t));if(innerWidth<=820)scrollTo(0,0);
- $$(".panel").forEach(p=>p.classList.toggle("on",p.id==="p-"+t));moveInk();if(t==="graph")setTimeout(()=>{sizeCv();loops()},30);if(t==="time")renderTimeline();
+ $$(".panel").forEach(p=>p.classList.toggle("on",p.id==="p-"+t));moveInk();if(t==="graph")setTimeout(()=>{sizeCv();loops()},30);if(t==="time")renderTimeline();if(t==="chain")loadChain();
  if(t==="globe")setTimeout(()=>{globeOpen();loops()},30);if(t==="labs")labsOpen();if(t==="ct")ctOpen();loops()}
 // циклы отрисовки графа и глобуса работают только на своей вкладке и в видимом окне
 function loops(){if(tab==="graph"&&!GRAF)GRAF=requestAnimationFrame(tick);if(tab==="globe"&&GW&&!GV.raf){GV.last=performance.now();GV.raf=requestAnimationFrame(gTick)}}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)loops()});
 $$(".tab").forEach(b=>b.onclick=()=>setTab(b.dataset.t));
-const MORE=[["time","Хронология"],["audit","Журнал аудита"],["radar","IP-радар"],["leaks","Утечки"],["globe","Глобус"],["ct","CT-поток"],["labs","XSS-лаборатория"]];
+const MORE=[["chain","Цепочка расследования"],["time","Хронология"],["audit","Журнал аудита"],["radar","IP-радар"],["leaks","Утечки"],["globe","Глобус"],["ct","CT-поток"],["labs","XSS-лаборатория"]];
 function moreMenu(x,y){showMenu(x,y,[["Разделы",null],...MORE.map(([t,l])=>[l,()=>setTab(t)]),["Кейс",null],
  ["Сравнить снимки",openCompare],["Проверить целостность",()=>$("#ver").click()],["Сценарии",openPlaybooks],["Гипотезы",openAch],["Якоря в блокчейне",openAnchors],
  ["ИИ-сводка",openAi],["Экспорт",()=>$("#rep").click()],["Ещё",null],["Пересечения кейсов",openIntersections],["Мониторинг бренда",openBrand],
@@ -1950,7 +2006,7 @@ function render(){
  renderSrc();
  renderEnts();
  $("#tl").innerHTML=st.audit.map((a,i)=>`<div class="ev2" style="--i:${Math.min(i,20)}"><b>${esc(a.action)}</b> <span style="color:var(--mu)">${esc(a.ts)}</span><br>${esc(a.detail)}<br><small>${esc(a.hash)}</small></div>`).join("")||'<div class="empty"><b>Журнал пуст</b>Здесь появится каждое действие с кейсом.</div>';
- buildGraph();moveInk();if(tab==="time")renderTimeline()}
+ buildGraph();moveInk();if(tab==="time")renderTimeline();if(tab==="chain"||CHAIN_CASE!==cur.id)loadChain()}
 function renderSrc(){const P=$("#p-src"),S=st.sources;
  if(!S.length){P.classList.add("only");P.innerHTML='<div class="empty"><b>Источников пока нет</b>Вставьте URL в поле сверху и нажмите «Архивировать» или сохраните в кейс результат инструмента.</div>';return}
  P.classList.remove("only");
@@ -1995,7 +2051,7 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
   ${!tool&&!s.parent_id?`<button class="ghost mon ${s.monitor?"on":""}" data-id="${s.id}">${s.monitor?"Слежу":"Следить"}</button>`:""}
   ${s.monitor?`<button class="ghost chk" data-id="${s.id}">Проверить сейчас</button>`:""}
   ${s.versions||s.parent_id?`<button class="ghost vers" data-id="${s.id}">Версии</button>`:""}
-  <button class="ghost del" data-id="${s.id}">Удалить</button></div>`}
+  <button class="ghost chn" data-id="${s.id}">В цепочку</button><button class="ghost del" data-id="${s.id}">Удалить</button></div>`}
 $("#p-src").oninput=e=>{if(e.target.id==="sq"){SQ=e.target.value;renderSrc()}};
 $("#p-src").onkeydown=e=>{const r=e.target.closest("tr[data-sid]");if(r&&(e.key==="Enter"||e.key===" ")){e.preventDefault();r.click()}
  if(r&&(e.key==="ArrowDown"||e.key==="ArrowUp")){e.preventDefault();const n=e.key==="ArrowDown"?r.nextElementSibling:r.previousElementSibling;
@@ -2005,6 +2061,7 @@ $("#p-src").onclick=async e=>{
  const tr=e.target.closest("tr[data-sid]");if(tr&&!e.target.closest("a,button")){SEL=+tr.dataset.sid;renderSrc();const m=$(`tr[data-sid="${SEL}"]`);m&&m.focus({preventScroll:true});
   if(innerWidth<=820)$("#det").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth",block:"start"});return}
  const b=e.target.closest("button,.sha")||e.target;
+ if(b.classList.contains("chn")){const s=st.sources.find(x=>x.id===+b.dataset.id);if(s)chainFrom({kind:"source",ref:s.id,title:srcTitle(s)});return}
  if(b.classList.contains("wit")){b.classList.add("loading");try{const r=await api("witness",{id:b.dataset.id});const f=await waitJob(r.id);
   toast(f.state==="done"?`Архив-свидетель: ${f.result.verdict||"сохранено"}${f.result.similarity!=null?" ("+f.result.similarity+"%)":""}`:"Свидетель не получен: "+(f.error||""),f.state==="done"?"ok":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("cap")){b.classList.add("loading");try{const r=await api("capture",{id:b.dataset.id});const f=await waitJob(r.id);
@@ -2035,28 +2092,32 @@ $("#chips").onclick=e=>{const c=e.target.closest(".fc");if(c){ef=c.dataset.t;ren
 $("#ents").onclick=e=>{const r=e.target.closest(".ent");if(r)openDossier(+r.dataset.id)};
 
 /* ---------- граф с физикой ---------- */
-/* ---------- граф связей: сетка соседей вместо всех пар, остывание, лимит узлов, масштаб ----------
-   Раньше каждый кадр каждая точка отталкивалась от каждой (O(n²)) и симуляция не останавливалась.
-   Теперь отталкивание считается только между соседями по сетке, граф «остывает» и замирает,
-   а рисуется пакетами: все линии одним путём, точки — одним путём на тип. */
-const cv=$("#cv"),cx=cv.getContext("2d"),G={nodes:[],edges:[],drag:null,hover:null,alpha:0,view:{k:1,x:0,y:0},cap:200,total:0,fit:true,pan:null};
+/* ---------- граф связей 3.3: выбор узла с карточкой, фильтры, поиск, фокус ----------
+   Физика: отталкивание только между соседями по сетке, граф остывает и замирает.
+   Рисование пакетами. Размер узла — число связей. Подписи появляются по мере приближения. */
+const cv=$("#cv"),cx=cv.getContext("2d"),G={nodes:[],edges:[],drag:null,hover:null,sel:null,alpha:0,view:{k:1,x:0,y:0},
+ cap:200,total:0,fit:true,pan:null,hide:new Set(),min2:false,focus:null,hidden:new Set()};
 let W=0,H=0;const dpr=Math.min(window.devicePixelRatio||1,2);
 function sizeCv(){W=cv.clientWidth;H=cv.clientHeight;cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);drawGraph()}
 window.addEventListener("resize",()=>{sizeCv();moveInk()});
-function buildGraph(){if(!st)return;const old=new Map(G.nodes.map(n=>[n.id,n])),idx=new Map();
+function egoSet(){if(!G.focus||!st)return null;const keep=new Set([G.focus]),srcOf=new Map(st.entities.map(e=>[e.id,e.src]));
+ if(G.focus[0]==="e"){const src=srcOf.get(+G.focus.slice(1))||[];src.forEach(i=>keep.add("s"+i));
+  st.entities.forEach(e=>{if(e.src.some(i=>src.includes(i)))keep.add("e"+e.id)})}
+ else{const sid=+G.focus.slice(1);st.entities.forEach(e=>{if(e.src.includes(sid)){keep.add("e"+e.id);e.src.forEach(i=>keep.add("s"+i))}})}
+ return keep}
+function buildGraph(){if(!st)return;const old=new Map(G.nodes.map(n=>[n.id,n])),idx=new Map(),ego=egoSet();
  const c0=G.nodes.length?null:{x:(W||800)/2,y:(H||500)/2},spread=Math.max(240,Math.sqrt(st.entities.length+st.sources.length)*40);
- const mk=(id,t,l)=>{const o=old.get(id),base=c0||{x:(W/2-G.view.x)/G.view.k,y:(H/2-G.view.y)/G.view.k};
-  const n=o?{...o,id,t,l}:{id,t,l,x:base.x+(Math.random()-.5)*spread,y:base.y+(Math.random()-.5)*spread,vx:0,vy:0,age:0};idx.set(id,n);return n};
- const nodes=st.sources.map(s=>mk("s"+s.id,"src",host(s.url)+" #"+s.id)),edges=[];
- // сначала сущности, которые подтверждают несколько источников, затем по достоверности
- const E=[...st.entities].sort((a,b)=>b.src.length-a.src.length||b.conf-a.conf);
- G.total=E.length;const show=G.cap?E.slice(0,G.cap):E;
- show.forEach(e=>{nodes.push(mk("e"+e.id,e.type,e.value));e.src.forEach(i=>{const a=idx.get("s"+i);if(a)edges.push([a,idx.get("e"+e.id)])})});
- const fresh=nodes.some(n=>!old.has(n.id));
- G.nodes=nodes;G.edges=edges;if(fresh||!G.nodes.length)G.alpha=1;if(!old.size)G.fit=true;graphInfo();loops();drawGraph()}
-function graphInfo(){const el=$("#gcount");if(!el)return;const shown=G.nodes.length-(st?st.sources.length:0);
- el.textContent=G.total>shown?`Показано ${shown} из ${G.total} сущностей`:`${G.total} сущностей`;
- $("#gall").hidden=!(G.total>shown||G.cap===0&&G.total>200);$("#gall").textContent=G.cap?"Показать все":"Только 200 главных"}
+ const mk=(id,t,l,ref)=>{const o=old.get(id),base=c0||{x:(W/2-G.view.x)/G.view.k,y:(H/2-G.view.y)/G.view.k};
+  const n=o?Object.assign(o,{t,l,ref}):{id,t,l,ref,x:base.x+(Math.random()-.5)*spread,y:base.y+(Math.random()-.5)*spread,vx:0,vy:0,age:0};idx.set(id,n);return n};
+ let E=[...st.entities].filter(e=>!G.hide.has(e.type)&&!G.hidden.has("e"+e.id)&&(!G.min2||e.src.length>1)&&(!ego||ego.has("e"+e.id)));
+ E.sort((a,b)=>b.src.length-a.src.length||b.conf-a.conf);G.total=E.length;if(G.cap&&!ego)E=E.slice(0,G.cap);
+ const used=new Set(E.flatMap(e=>e.src));
+ const nodes=st.sources.filter(s=>(!ego||ego.has("s"+s.id))&&!G.hidden.has("s"+s.id)&&(used.has(s.id)||!E.length||!G.min2)).map(s=>mk("s"+s.id,"src",host(s.url)+" #"+s.id,s)),edges=[];
+ E.forEach(e=>{const n=mk("e"+e.id,e.type,e.value,e);nodes.push(n);e.src.forEach(i=>{const a=idx.get("s"+i);if(a)edges.push([a,n])})});
+ for(const n of nodes)n.deg=0;for(const[a,b]of edges){a.deg++;b.deg++}
+ const fresh=nodes.some(n=>!old.has(n.id));G.nodes=nodes;G.edges=edges;if(G.sel&&!idx.has(G.sel.id))G.sel=null;else if(G.sel)G.sel=idx.get(G.sel.id);
+ if(fresh)G.alpha=1;if(!old.size||ego)G.fit=true;graphBar();graphSide();loops();drawGraph()}
+const rad=n=>(n.t==="src"?6:3.5)+Math.min(8,Math.sqrt(n.deg||0)*1.7);
 function graphStep(){const N=G.nodes,a=G.alpha,R=110,R2=R*R,grid=new Map(),key=(x,y)=>x*73856093^y*19349663;
  for(const n of N){const k=key(Math.floor(n.x/R),Math.floor(n.y/R));let c=grid.get(k);if(!c)grid.set(k,c=[]);c.push(n)}
  let cxm=0,cym=0;for(const n of N){cxm+=n.x;cym+=n.y}cxm/=N.length||1;cym/=N.length||1;
@@ -2070,42 +2131,101 @@ function graphStep(){const N=G.nodes,a=G.alpha,R=110,R2=R*R,grid=new Map(),key=(
  G.alpha*=.975}
 function graphFit(quiet){const N=G.nodes;if(!N.length||!W)return;let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
  for(const n of N){x0=Math.min(x0,n.x);y0=Math.min(y0,n.y);x1=Math.max(x1,n.x);y1=Math.max(y1,n.y)}
- const k=Math.max(.15,Math.min(2,Math.min((W-80)/((x1-x0)||1),(H-110)/((y1-y0)||1))));
- G.view={k,x:W/2-(x0+x1)/2*k,y:(H-30)/2-(y0+y1)/2*k};if(!quiet)drawGraph()}
-function drawGraph(){if(!W)return;const v=G.view,hv=G.hover,N=G.nodes;
+ const side=G.sel?300:0,k=Math.max(.15,Math.min(2.2,Math.min((W-side-80)/((x1-x0)||1),(H-140)/((y1-y0)||1))));
+ G.view={k,x:(W-side)/2-(x0+x1)/2*k,y:(H+40)/2-(y0+y1)/2*k};if(!quiet)drawGraph()}
+function neigh(n){const s=new Set();if(!n)return s;s.add(n);for(const[a,b]of G.edges){if(a===n)s.add(b);else if(b===n)s.add(a)}return s}
+function drawGraph(){if(!W)return;const v=G.view,hv=G.hover||G.sel,N=G.nodes;
  cx.setTransform(dpr,0,0,dpr,0,0);cx.clearRect(0,0,W,H);cx.setTransform(dpr*v.k,0,0,dpr*v.k,dpr*v.x,dpr*v.y);
- const near=new Set();if(hv){near.add(hv);for(const[a,b]of G.edges){if(a===hv)near.add(b);else if(b===hv)near.add(a)}}
- cx.lineWidth=1/v.k;cx.strokeStyle=hv?"rgba(255,255,255,.05)":"rgba(255,255,255,.11)";cx.beginPath();
+ const near=neigh(hv);
+ cx.lineWidth=1/v.k;cx.strokeStyle=hv?"rgba(255,255,255,.05)":"rgba(255,255,255,.12)";cx.beginPath();
  for(const[a,b]of G.edges){cx.moveTo(a.x,a.y);cx.lineTo(b.x,b.y)}cx.stroke();
- if(hv){cx.strokeStyle="rgba(255,255,255,.7)";cx.lineWidth=1.5/v.k;cx.beginPath();for(const[a,b]of G.edges)if(a===hv||b===hv){cx.moveTo(a.x,a.y);cx.lineTo(b.x,b.y)}cx.stroke()}
+ if(hv){cx.strokeStyle="rgba(255,255,255,.75)";cx.lineWidth=1.5/v.k;cx.beginPath();for(const[a,b]of G.edges)if(a===hv||b===hv){cx.moveTo(a.x,a.y);cx.lineTo(b.x,b.y)}cx.stroke()}
  const by={};for(const n of N)(by[n.t]||(by[n.t]=[])).push(n);
- for(const dim of[true,false])for(const t in by){cx.fillStyle=TY[t]||"#999";cx.globalAlpha=dim?.18:1;cx.beginPath();let any=false;
-  for(const n of by[t]){if(!!(hv&&!near.has(n))!==dim)continue;any=true;const e=1-Math.pow(1-n.age,3),r=(t==="src"?8:5)*Math.max(.2,e)*(n===hv?1.5:1);
-   if(t==="src"){cx.rect(n.x-r,n.y-r,r*2,r*2)}else{cx.moveTo(n.x+r,n.y);cx.arc(n.x,n.y,r,0,6.2832)}}
+ for(const dim of[true,false])for(const t in by){cx.fillStyle=TY[t]||"#999";cx.globalAlpha=dim?.16:1;cx.beginPath();let any=false;
+  for(const n of by[t]){if(!!(hv&&!near.has(n))!==dim)continue;any=true;const r=rad(n)*Math.max(.2,1-Math.pow(1-n.age,3));
+   if(t==="src")cx.rect(n.x-r,n.y-r,r*2,r*2);else{cx.moveTo(n.x+r,n.y);cx.arc(n.x,n.y,r,0,6.2832)}}
   if(any)cx.fill()}
- cx.globalAlpha=1;if(hv){cx.strokeStyle="#fff";cx.lineWidth=1.5/v.k;cx.beginPath();cx.arc(hv.x,hv.y,(hv.t==="src"?12:8),0,6.2832);cx.stroke()}
- const fs=11/v.k,many=N.length>150&&v.k<.8;cx.font=`${fs}px Segoe UI,sans-serif`;cx.textAlign="center";cx.fillStyle="#cfcfcf";
- for(const n of N){if(!(near.has(n)||(n.t==="src"&&!many)))continue;cx.fillText(n.l.slice(0,34),n.x,n.y+(n.t==="src"?8:5)+fs*1.25)}}
+ cx.globalAlpha=1;cx.lineWidth=1.6/v.k;cx.strokeStyle="#fff";
+ for(const n of[G.sel,G.hover])if(n){cx.beginPath();cx.arc(n.x,n.y,rad(n)+4/v.k,0,6.2832);cx.stroke()}
+ const fs=11.5/v.k,all=v.k>=1.35,big=v.k>=.7;cx.font=`${fs}px Segoe UI,sans-serif`;cx.textAlign="center";
+ for(const n of N){const show=near.has(n)||all||(big&&n.deg>=4)||(n.t==="src"&&N.length<120);if(!show)continue;
+  cx.fillStyle=near.has(n)&&hv?"#fff":"#bdbdbd";cx.fillText(n.l.length>36?n.l.slice(0,35)+"…":n.l,n.x,n.y+rad(n)+fs*1.2)}}
 const toWorld=(sx,sy)=>[(sx-G.view.x)/G.view.k,(sy-G.view.y)/G.view.k];
-function nearest(x,y){let b=null,bd=1e9;const lim=(matchMedia("(pointer:coarse)").matches?26:14)/G.view.k;
- for(const n of G.nodes){const dx=n.x-x,dy=n.y-y;if(Math.abs(dx)>lim||Math.abs(dy)>lim)continue;const d=Math.hypot(dx,dy);if(d<lim&&d<bd){b=n;bd=d}}return b}
+function nearest(x,y){let b=null,bd=1e9;const pad=(matchMedia("(pointer:coarse)").matches?20:8)/G.view.k;
+ for(const n of G.nodes){const lim=rad(n)+pad,dx=n.x-x,dy=n.y-y;if(Math.abs(dx)>lim||Math.abs(dy)>lim)continue;const d=Math.hypot(dx,dy);if(d<lim&&d<bd){b=n;bd=d}}return b}
 const pt=e=>{const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
 let downAt=null;
 cv.onpointerdown=e=>{const[sx,sy]=pt(e),[x,y]=toWorld(sx,sy);downAt=[e.clientX,e.clientY];G.drag=nearest(x,y);
- if(G.drag){cv.style.cursor="grabbing";G.alpha=Math.max(G.alpha,.25);G.fit=false;loops()}else{G.pan={sx,sy,x:G.view.x,y:G.view.y};cv.style.cursor="grabbing"}
+ if(G.drag){cv.style.cursor="grabbing";G.fit=false}else{G.pan={sx,sy,x:G.view.x,y:G.view.y};cv.style.cursor="grabbing"}
  cv.setPointerCapture&&cv.setPointerCapture(e.pointerId)};
-window.addEventListener("pointerup",e=>{const n=G.drag;G.drag=null;G.pan=null;cv.style.cursor="grab";
- if(n&&downAt&&Math.hypot(e.clientX-downAt[0],e.clientY-downAt[1])<5)pivotMenu(n,e.clientX,e.clientY);downAt=null});
+window.addEventListener("pointerup",e=>{const n=G.drag,wasPan=G.pan;G.drag=null;G.pan=null;cv.style.cursor="grab";
+ const click=downAt&&Math.hypot(e.clientX-downAt[0],e.clientY-downAt[1])<5;downAt=null;if(!click)return;
+ if(n)graphSelect(n);else if(wasPan&&G.sel){G.sel=null;graphSide();drawGraph()}});
 cv.onpointermove=e=>{const[sx,sy]=pt(e),[x,y]=toWorld(sx,sy);
  if(G.pan){G.view.x=G.pan.x+sx-G.pan.sx;G.view.y=G.pan.y+sy-G.pan.sy;G.fit=false;drawGraph();return}
- if(G.drag){G.drag.x=x;G.drag.y=y;G.alpha=Math.max(G.alpha,.12);loops();return}
- const h=nearest(x,y);if(h!==G.hover){G.hover=h;if(!GRAF)drawGraph()}};
+ if(G.drag&&downAt&&Math.hypot(e.clientX-downAt[0],e.clientY-downAt[1])>=5){G.drag.x=x;G.drag.y=y;G.alpha=Math.max(G.alpha,.12);loops();return}
+ const h=nearest(x,y);if(h!==G.hover){G.hover=h;cv.style.cursor=h?"pointer":"grab";if(!GRAF)drawGraph()}};
 cv.onpointerleave=()=>{if(G.hover){G.hover=null;if(!GRAF)drawGraph()}};
-cv.addEventListener("wheel",e=>{e.preventDefault();const[sx,sy]=pt(e),v=G.view,k=Math.max(.1,Math.min(5,v.k*Math.exp(-e.deltaY*.0015)));
+cv.addEventListener("wheel",e=>{e.preventDefault();const[sx,sy]=pt(e),v=G.view,k=Math.max(.1,Math.min(6,v.k*Math.exp(-e.deltaY*.0015)));
  v.x=sx-(sx-v.x)*k/v.k;v.y=sy-(sy-v.y)*k/v.k;v.k=k;G.fit=false;if(!GRAF)drawGraph()},{passive:false});
-cv.ondblclick=()=>graphFit();
-$("#gfit").onclick=()=>graphFit();
-$("#gall").onclick=()=>{G.cap=G.cap?0:200;G.fit=true;buildGraph()};
+cv.ondblclick=e=>{const[sx,sy]=pt(e);const n=nearest(...toWorld(sx,sy));if(n)graphFocus(n.id);else graphFit()};
+function graphCenter(n){const k=Math.max(G.view.k,1.2),side=300;G.view={k,x:(W-side)/2-n.x*k,y:H/2-n.y*k};drawGraph()}
+function graphSelect(n,center){G.sel=n;graphSide();if(center)graphCenter(n);else drawGraph()}
+function graphFocus(id){G.focus=G.focus===id?null:id;G.fit=true;buildGraph()}
+/* --- панель над графом: поиск, фильтры, счётчик --- */
+function graphBar(){const el=$("#gbar");if(!el||!st)return;const types=[...new Set(st.entities.map(e=>e.type))];
+ const shown=G.nodes.filter(n=>n.t!=="src").length;
+ el.innerHTML=`<label class="field gs">${ico("search")}<input id="gsearch" placeholder="Найти на графе" aria-label="Найти на графе" value="${esc(G.q||"")}"></label>
+  <div class="gf">${types.map(t=>`<button class="fc ${G.hide.has(t)?"":"on"}" data-gt="${t}"><i style="background:${TY[t]}"></i>${esc(TL[t]||t)}</button>`).join("")}
+  <button class="fc ${G.min2?"on":""}" data-g2="1" title="Только сущности, которые нашлись в двух и более источниках">2+ источника</button></div>
+  <span class="gcnt">${G.focus?"Фокус: окружение одного узла":G.total>shown?`Показано ${shown} из ${G.total}`:`${shown} сущностей`}</span>
+  ${G.focus?`<button class="ghost" data-gx="focus">Выйти из фокуса</button>`:""}
+  ${G.hidden.size?`<button class="ghost" data-gx="unhide">Вернуть скрытые (${G.hidden.size})</button>`:""}
+  ${!G.focus&&G.total>200?`<button class="ghost" data-gx="all">${G.cap?"Показать все":"Только 200 главных"}</button>`:""}
+  <button class="ghost" data-gx="fit">По размеру</button>`;
+ icons(el)}
+$("#gbar").onclick=e=>{const b=e.target.closest("button");if(!b)return;
+ if(b.dataset.gt){G.hide.has(b.dataset.gt)?G.hide.delete(b.dataset.gt):G.hide.add(b.dataset.gt);G.fit=true;buildGraph()}
+ else if(b.dataset.g2){G.min2=!G.min2;G.fit=true;buildGraph()}
+ else if(b.dataset.gx==="fit")graphFit();
+ else if(b.dataset.gx==="all"){G.cap=G.cap?0:200;G.fit=true;buildGraph()}
+ else if(b.dataset.gx==="focus")graphFocus(G.focus);
+ else if(b.dataset.gx==="unhide"){G.hidden.clear();buildGraph()}};
+$("#gbar").onkeydown=e=>{if(e.target.id!=="gsearch"||e.key!=="Enter")return;const q=e.target.value.trim().toLowerCase();G.q=e.target.value;if(!q)return;
+ let n=G.nodes.find(n=>n.l.toLowerCase().includes(q));
+ if(!n){const ent=st.entities.find(x=>x.value.toLowerCase().includes(q));if(ent){G.focus="e"+ent.id;buildGraph();n=G.nodes.find(x=>x.id==="e"+ent.id)}}
+ if(n)graphSelect(n,true);else toast("На графе такого нет","bad")};
+/* --- карточка выбранного узла --- */
+function graphSide(){const el=$("#gside");if(!el)return;const n=G.sel;el.hidden=!n;if(!n)return;
+ const nb=[...neigh(n)].filter(x=>x!==n);
+ const list=(arr,lab)=>arr.length?`<div class="cap" style="padding:10px 0 4px">${lab} · ${arr.length}</div>`+arr.slice(0,40).map(x=>
+  `<button class="gitem" data-gn="${x.id}"><i style="background:${TY[x.t]}"></i><span>${esc(x.l)}</span></button>`).join(""):"";
+ if(n.t==="src"){const s=n.ref;
+  el.innerHTML=`<div class="gsh"><span class="kind">источник</span><button class="x" data-gc="close" aria-label="Закрыть"></button></div>
+   <b class="gst">${esc(srcTitle(s))}</b><div class="u2">${esc(s.url)}</div>
+   <div class="gmeta">#${s.id} · ${esc(s.fetched)} · надёжность ${s.reliability}/5</div>
+   <div class="gacts"><button class="btn" data-gc="opensrc">Открыть источник</button><button class="ghost" data-gc="focus">${G.focus===n.id?"Выйти из фокуса":"Фокус"}</button>
+   <button class="ghost" data-gc="chain">В цепочку</button><button class="ghost" data-gc="hide">Скрыть</button></div>${list(nb,"Найдено в источнике")}`}
+ else{const e=n.ref,srcs=nb.filter(x=>x.t==="src"),rel=new Set();
+  for(const s of srcs)for(const x of neigh(s))if(x!==n&&x.t!=="src")rel.add(x);
+  el.innerHTML=`<div class="gsh"><span class="kind">${esc(TL[e.type]||e.type)}</span><button class="x" data-gc="close" aria-label="Закрыть"></button></div>
+   <b class="gst">${esc(e.value)}</b>
+   <div class="gmeta">достоверность ${e.conf}% · источников ${e.src.length}${(e.other||[]).length?` · ещё в кейсах: ${esc(e.other.join(", "))}`:""}</div>
+   <div class="gacts"><button class="btn" data-gc="tools">Инструменты</button><button class="ghost" data-gc="dossier">Досье</button>
+   <button class="ghost" data-gc="focus">${G.focus===n.id?"Выйти из фокуса":"Фокус"}</button><button class="ghost" data-gc="chain">В цепочку</button>
+   <button class="ghost" data-gc="copy">Копировать</button><button class="ghost" data-gc="hide">Скрыть</button></div>
+   ${list(srcs,"Где найдено")}${list([...rel],"Связано через общие источники")}`}
+ icons(el)}
+$("#gside").onclick=e=>{const it=e.target.closest("[data-gn]");if(it){const n=G.nodes.find(x=>x.id===it.dataset.gn);if(n)graphSelect(n,true);return}
+ const b=e.target.closest("[data-gc]");if(!b||!G.sel)return;const n=G.sel,a=b.dataset.gc;
+ if(a==="close"){G.sel=null;graphSide();drawGraph()}
+ else if(a==="tools"){const r=b.getBoundingClientRect();e.stopPropagation();pivotMenu(n,r.left,r.bottom+4)}
+ else if(a==="dossier")openDossier(n.ref.id);
+ else if(a==="focus")graphFocus(n.id);
+ else if(a==="copy"){navigator.clipboard&&navigator.clipboard.writeText(n.ref.value||n.ref.url);toast("Скопировано","ok")}
+ else if(a==="hide"){G.hidden.add(n.id);G.sel=null;buildGraph()}
+ else if(a==="opensrc"){SEL=n.ref.id;setTab("src")}
+ else if(a==="chain")chainFrom(n.t==="src"?{kind:"source",ref:n.ref.id,title:srcTitle(n.ref)}:{kind:"entity",ref:n.ref.id,title:`${TL[n.ref.type]||n.ref.type}: ${n.ref.value}`})};
 let GRAF=0;function tick(){if(tab!=="graph"||!W||document.hidden||modalOpen()){GRAF=0;return}
  if(G.alpha>.015||G.drag){graphStep();if(G.fit&&G.alpha<.5)graphFit(1);drawGraph();GRAF=requestAnimationFrame(tick)}
  else{GRAF=0;if(G.fit){graphFit();G.fit=false}drawGraph()}}
@@ -2116,7 +2236,7 @@ const PIVOTS={
  ip:["ip_radar","ip_info","internetdb","greynoise","passive_dns","asn","reputation","reverse_dns","reverse_ip"],
  email:["email_profile","email_gravatar","email_pgp","email_github","email_to_username","email_provider","email_disposable","leaks","email_dorks","reputation"],
  phone:["phone_profile","phone_messengers","phone_dorks","phone_spam","phone_formats","phone_time"],
- account:["username","github","telegram"]};
+ account:["username","github","telegram","telegram_profile","steam","keybase","gravatar_user"]};
 function pivotMenu(n,x,y){
  if(n.t==="src"){const s=st.sources.find(s=>"s"+s.id===n.id);if(s&&s.snapshot)window.open("/snapshot/"+encodeURIComponent(s.snapshot)+"?t="+T,"_blank");return}
  const e=st.entities.find(e=>"e"+e.id===n.id);if(!e)return;
@@ -2133,7 +2253,7 @@ async function runPivot(id,q,e){if(!cur)return;const t=TOOLS.find(t=>t.id===id);
  toast(`${t.tn}: ${q} — запущено, результат попадёт в кейс`);
  try{const r=await api("job",{name:id,q,case:cur.id,autosave:1,pivot:[e.type,e.value]});
   const fin=await waitJob(r.id);
-  if(fin.state==="done"){toast(`${t.tn}: готово, новых связей: ${fin.saved?fin.saved.entities:0}`,"ok");refresh()}
+  if(fin.state==="done"){toast(`${t.tn}: готово, новых связей: ${fin.saved?fin.saved.entities:0}`,"ok");if(fin.saved)chainAuto(e,t,q,fin.saved);refresh()}
   else toast(`${t.tn}: ${fin.error||fin.state}`,"bad")}catch(x){toast(x.message,"bad")}}
 async function waitJob(id,cb){for(;;){await new Promise(r=>setTimeout(r,450));const s=await api("job_status?id="+id);if(cb)cb(s);if(s.state!=="running")return s}}
 
@@ -2320,6 +2440,13 @@ const TOOLS=[
  {id:"ua_parse",cat:"Утилиты",tn:"Разбор User-Agent",td:"Браузер, система, устройство, бот или скрипт",ph:"строка User-Agent"},
  {id:"url_parse",cat:"Утилиты",tn:"Разбор URL",td:"Части адреса, Unicode-домен, трюки с @, подозрительные зоны и признаки атак",ph:"https://example.com/path?x=1"},
  {id:"password_gen",cat:"Утилиты",tn:"Генератор паролей",td:"Стойкие пароли и фразы-пароли на вашем компьютере",ph:"длина, например 24"},
+ {id:"steam",cat:"OSINT: аккаунты",tn:"Steam",td:"Ник, SteamID64, имя, место, дата регистрации, VAC-бан. Ник, ссылка или SteamID64",ph:"ник или ссылка на профиль"},
+ {id:"telegram_profile",cat:"OSINT: аккаунты",tn:"Telegram: профиль по нику",td:"Тип (человек, бот, канал, группа), имя, описание, фото. Номер телефона по нику не узнать",ph:"@username"},
+ {id:"youtube",cat:"OSINT: аккаунты",tn:"YouTube-канал",td:"Название, описание, ID канала, подписчики и 10 последних видео",ph:"@канал, ссылка или ID UC…"},
+ {id:"minecraft",cat:"OSINT: аккаунты",tn:"Minecraft",td:"UUID аккаунта Java Edition, скин и история ников на NameMC",ph:"ник"},
+ {id:"roblox",cat:"OSINT: аккаунты",tn:"Roblox",td:"ID, отображаемое имя, дата создания, описание",ph:"ник"},
+ {id:"tiktok",cat:"OSINT: аккаунты",tn:"TikTok",td:"Профиль, дата создания, регион, подписчики. TikTok часто закрывает данные от программ",ph:"@ник"},
+ {id:"snowflake",cat:"OSINT: аккаунты",tn:"Дата по ID Discord и X",td:"Когда создан аккаунт, сервер или сообщение: дата зашита в числовом ID",ph:"числовой ID"},
  {id:"hn_user",cat:"OSINT: аккаунты",tn:"Hacker News",td:"Профиль, карма, дата регистрации, о себе",ph:"ник"},
  {id:"keybase",cat:"OSINT: аккаунты",tn:"Keybase",td:"Имя и криптографически подтверждённые аккаунты в других сетях",ph:"ник"},
  {id:"bluesky",cat:"OSINT: аккаунты",tn:"Bluesky",td:"Профиль, DID, подписчики, дата создания",ph:"ник или ник.bsky.social"},
@@ -2688,9 +2815,76 @@ async function openDossier(id){if(!cur)return;let d;try{d=await api(`dossier?cas
   ${d.related.length?sec("Связанные сущности (общие источники)",d.related.map(r=>`<span class="tag" style="cursor:pointer" data-rid="${r.id}">${esc(TL[r.type]||r.type)}: ${esc(r.value)} ×${r.shared}</span>`).join("")):""}
   ${d.timeline.length?sec("Хронология",d.timeline.map(t=>`<div class="kv"><b style="font-family:Consolas,monospace">${esc(t.date)}</b><span>${esc(t.label)} <span class="mu">#${t.source}</span></span></div>`).join("")):""}`);
  let q=e.value,list=PIVOTS[e.type]||[];if(e.type==="account"){q=e.value.split(":")[1];list=["username","github","telegram"]}
- b.querySelector("#dtools").innerHTML=list.map(id=>{const t=TOOLS.find(t=>t.id===id);return t?`<button class="ghost" data-tid="${id}">${esc(t.tn)}</button>`:""}).join("");
- b.onclick=ev=>{const t=ev.target.closest("[data-tid]");if(t){runPivot(t.dataset.tid,q,e);closeModal();return}
+ b.querySelector("#dtools").innerHTML=`<button class="btn" data-chain="1">В цепочку</button>`+list.map(id=>{const t=TOOLS.find(t=>t.id===id);return t?`<button class="ghost" data-tid="${id}">${esc(t.tn)}</button>`:""}).join("");
+ b.onclick=ev=>{if(ev.target.closest("[data-chain]")){closeModal();chainFrom({kind:"entity",ref:id,title:`${TL[e.type]||e.type}: ${e.value}`});return}
+  const t=ev.target.closest("[data-tid]");if(t){runPivot(t.dataset.tid,q,e);closeModal();return}
   const r=ev.target.closest("[data-rid]");if(r)openDossier(+r.dataset.rid)}}
+
+/* =================== ЦЕПОЧКА РАССЛЕДОВАНИЯ: что нашли → где → к чему привело =================== */
+const CK={entity:"Находка",source:"Источник",tool:"Инструмент",note:"Заметка",conclusion:"Вывод"};
+let CHAIN=[],CHAIN_CASE=null,CHAIN_CUR=null;
+async function loadChain(){if(!cur)return;CHAIN=await api("chain?case="+cur.id);CHAIN_CASE=cur.id;
+ if(!CHAIN.some(s=>s.id===CHAIN_CUR))CHAIN_CUR=CHAIN.length?CHAIN[CHAIN.length-1].id:null;renderChain();
+ $("#c-chain").textContent=CHAIN.length||""}
+function chainTree(){const ids=new Set(CHAIN.map(s=>s.id)),kids=new Map();
+ for(const s of CHAIN){const p=ids.has(s.parent_id)?s.parent_id:null;if(!kids.has(p))kids.set(p,[]);kids.get(p).push(s)}return kids}
+function renderChain(){const P=$("#p-chain");if(!P)return;if(!cur){P.innerHTML="";return}
+ const kids=chainTree();
+ const node=s=>`<div class="cnode"><div class="ccard k-${s.kind} ${s.id===CHAIN_CUR?"cur":""}" data-cid="${s.id}" tabindex="0">
+   <div class="chd"><span class="ckind">${CK[s.kind]||s.kind}</span><span class="ctime">${esc((s.created||"").slice(0,16))}</span></div>
+   <b class="ctl">${esc(s.title)}</b>${s.note?`<div class="cnote">${esc(s.note)}</div>`:""}
+   <div class="cact"><button class="ghost" data-ca="child">Следующий шаг</button>${s.ref&&s.kind!=="note"&&s.kind!=="conclusion"?`<button class="ghost" data-ca="open">Открыть</button>`:""}
+   <button class="ghost" data-ca="edit">Изменить</button><button class="ghost x2" data-ca="del" aria-label="Удалить шаг" title="Удалить шаг"></button></div></div>
+   ${(kids.get(s.id)||[]).length?`<div class="ckids">${kids.get(s.id).map(node).join("")}</div>`:""}</div>`;
+ const roots=kids.get(null)||[];
+ P.innerHTML=`<div class="chbar"><div><b>Цепочка расследования</b><div class="hint">Путь от находки к находке: что нашли, где и к чему это привело. Когда вы запускаете инструмент из карточки на графе, шаг добавляется сам.</div></div>
+  <button class="btn" id="chadd">Добавить шаг</button></div>
+  ${roots.length?`<div class="ctree">${roots.map(node).join("")}</div>`
+   :`<div class="empty"><b>Цепочка пуста</b>Начните с первой находки: «Добавить шаг», кнопка «В цепочку» в карточке графа или у источника.</div>`}`}
+$("#p-chain").onclick=async e=>{if(e.target.id==="chadd")return chainModal({parent:CHAIN_CUR});
+ const card=e.target.closest("[data-cid]");if(!card)return;const s=CHAIN.find(x=>x.id===+card.dataset.cid);if(!s)return;
+ CHAIN_CUR=s.id;$$("#p-chain .ccard.cur").forEach(c=>c.classList.remove("cur"));card.classList.add("cur");
+ const b=e.target.closest("[data-ca]");if(!b)return;const a=b.dataset.ca;
+ if(a==="child")chainModal({parent:s.id});
+ else if(a==="edit")chainModal(s);
+ else if(a==="del"){if(!confirm("Удалить шаг? Его продолжения перейдут к предыдущему шагу. Это попадёт в журнал аудита."))return;
+  await api("chain",{action:"delete",id:s.id});loadChain()}
+ else if(a==="open")chainOpen(s)};
+function chainOpen(s){const id=+s.ref;
+ if(s.kind==="entity"){if(st.entities.some(e=>e.id===id))openDossier(id);else toast("Этой находки больше нет в кейсе","bad")}
+ else if(st.sources.some(x=>x.id===id)){SEL=id;setTab("src")}else toast("Источник удалён","bad")}
+function chainModal(s){const edit=!!s.id,opts=CHAIN.filter(x=>!edit||x.id!==s.id),kids=chainTree(),depth=new Map();
+ (function walk(p,d){(kids.get(p)||[]).forEach(x=>{depth.set(x.id,d);walk(x.id,d+1)})})(null,0);
+ const par=edit?s.parent_id:s.parent;
+ const b=modal(edit?"Изменить шаг":"Новый шаг цепочки",`
+  <div class="frow"><label for="chk">Что это</label><select id="chk">${Object.entries(CK).map(([k,v])=>`<option value="${k}" ${k===(s.kind||"note")?"selected":""}>${v}</option>`).join("")}</select></div>
+  <div class="frow"><label for="cht">Коротко</label><input id="cht" maxlength="300" value="${esc(s.title||"")}" placeholder="Например: email на странице контактов"></div>
+  <div class="frow"><label for="chn">Подробности</label><textarea id="chn" rows="4" placeholder="Где нашли, как проверили, почему это важно">${esc(s.note||"")}</textarea></div>
+  <div class="frow"><label for="chp">После какого шага</label><select id="chp"><option value="">— это начало цепочки —</option>${opts.map(x=>
+   `<option value="${x.id}" ${x.id===par?"selected":""}>${" ".repeat(depth.get(x.id)||0)}${esc(CK[x.kind]||x.kind)}: ${esc(x.title.slice(0,70))}</option>`).join("")}</select></div>
+  ${edit||s.ref?"":`<div class="frow"><label for="chr">Связать с</label><select id="chr"><option value="">— ни с чем —</option>
+   <optgroup label="Находки">${st.entities.slice(0,400).map(e=>`<option value="e${e.id}">${esc((TL[e.type]||e.type)+": "+e.value.slice(0,70))}</option>`).join("")}</optgroup>
+   <optgroup label="Источники">${st.sources.map(x=>`<option value="s${x.id}">#${x.id} ${esc(srcTitle(x).slice(0,70))}</option>`).join("")}</optgroup></select></div>`}
+  <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" id="chsave">${edit?"Сохранить":"Добавить шаг"}</button></div>`);
+ const r=b.querySelector("#chr");
+ if(r)r.onchange=()=>{const v=r.value,t=b.querySelector("#cht"),k=b.querySelector("#chk");if(!v)return;
+  if(v[0]==="e"){const e=st.entities.find(x=>x.id===+v.slice(1));k.value="entity";if(!t.value)t.value=`${TL[e.type]||e.type}: ${e.value}`}
+  else{const x=st.sources.find(y=>y.id===+v.slice(1));if(k.value!=="tool")k.value="source";if(!t.value)t.value=srcTitle(x)}};
+ b.querySelector("#chsave").onclick=async ev=>{const g=id=>b.querySelector(id);
+  const body={case:cur.id,kind:g("#chk").value,title:g("#cht").value,note:g("#chn").value,parent:g("#chp").value||null};
+  if(!body.title.trim()){g("#cht").focus();return toast("Напишите коротко, что это за шаг","bad")}
+  ev.target.classList.add("loading");
+  try{if(edit)await api("chain",{action:"update",id:s.id,...body});
+   else{body.ref=s.ref!=null&&s.ref!==""?String(s.ref):(r&&r.value?r.value.slice(1):"");CHAIN_CUR=(await api("chain",{action:"add",...body})).id}
+   closeModal();await loadChain();if(tab!=="chain")toast("Шаг добавлен в цепочку","ok")}
+  catch(x){toast(x.message,"bad");ev.target.classList.remove("loading")}}}
+async function chainFrom(o){if(!cur)return;if(CHAIN_CASE!==cur.id)await loadChain();chainModal({...o,parent:CHAIN_CUR})}
+async function chainAuto(e,t,q,saved){try{if(CHAIN_CASE!==cur.id)await loadChain();
+  let es=CHAIN.find(s=>s.kind==="entity"&&s.ref===String(e.id));
+  if(!es)es={id:(await api("chain",{action:"add",case:cur.id,kind:"entity",ref:String(e.id),title:`${TL[e.type]||e.type}: ${e.value}`,parent:CHAIN_CUR})).id};
+  CHAIN_CUR=(await api("chain",{action:"add",case:cur.id,kind:"tool",ref:String(saved.source),parent:es.id,title:`${t.tn}: ${q}`,
+   note:`Результат сохранён как источник #${saved.source}. Новых связей: ${saved.entities||0}.`})).id;
+  await loadChain()}catch(x){}}
 
 /* =================== ПЕРЕСЕЧЕНИЯ КЕЙСОВ =================== */
 async function openIntersections(){const all=await api("intersections");

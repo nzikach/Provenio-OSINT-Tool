@@ -1119,8 +1119,152 @@ def lei_search(q):
             "Пояснение": "LEI — международный код юрлица (GLEIF). Его получают банки, фонды и компании, работающие с ценными бумагами"}
 
 
+def _meta(text, prop):
+    m = re.search(r'<meta[^>]+(?:property|name)=["\']' + re.escape(prop) + r'["\'][^>]+content=["\']([^"\']*)', text, re.I) or \
+        re.search(r'<meta[^>]+content=["\']([^"\']*)["\'][^>]+(?:property|name)=["\']' + re.escape(prop) + r'["\']', text, re.I)
+    return html.unescape(m.group(1)).strip() if m else None
+
+
+def steam_user(q):
+    s = q.strip().rstrip("/")
+    m = re.search(r"steamcommunity\.com/(id|profiles)/([^/?#]+)", s)
+    kind, ident = (m.group(1), m.group(2)) if m else (("profiles", s) if re.fullmatch(r"7656\d{13}", s) else ("id", _nick(s)))
+    st, _, _, b = _req(f"https://steamcommunity.com/{kind}/{urllib.parse.quote(ident)}/?xml=1", headers={"User-Agent": T.UA}, timeout=20)
+    x = b.decode("utf-8", "replace")
+    if "<error>" in x or st >= 400:
+        return {"Запрос": s, "Steam": "профиль не найден"}
+
+    def tag(t):
+        m = re.search(rf"<{t}>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</{t}>", x)
+        return html.unescape(m.group(1)).strip() if m else None
+    sid = tag("steamID64")
+    return {"Запрос": s, "Ник": tag("steamID"), "SteamID64": sid, "Профиль": f"https://steamcommunity.com/profiles/{sid}",
+            "Свой адрес": f"https://steamcommunity.com/id/{tag('customURL')}" if tag("customURL") else "не задан",
+            "Имя": tag("realname") or "не указано", "Место": tag("location") or "не указано", "В Steam с": tag("memberSince") or "скрыто",
+            "Статус": tag("stateMessage") or tag("onlineState"), "Приватность": tag("privacyState"),
+            "VAC-бан": "да" if tag("vacBanned") == "1" else "нет", "О себе": re.sub(r"<[^>]+>", " ", tag("summary") or "")[:500] or "—",
+            "Аватар": tag("avatarFull"), "Пояснение": "SteamID64 не меняется при смене ника: по нему ищут старые ники на steamid.io и в архивах"}
+
+
+def telegram_profile(q):
+    n = q.strip().replace("https://", "").replace("t.me/", "").lstrip("@").split("/")[0]
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", n):
+        raise ValueError("Введите ник Telegram: @username")
+    st, _, _, b = _req(f"https://t.me/{n}", headers={"User-Agent": T.UA}, timeout=15)
+    t = b.decode("utf-8", "replace")
+    title = _meta(t, "og:title") or ""
+    desc = _meta(t, "og:description") or ""
+    extra = re.search(r'class="tgme_page_extra">([^<]+)', t)
+    extra = html.unescape(extra.group(1)).strip() if extra else ""
+    if not title or title.startswith("Telegram: Contact") and "tgme_page_title" not in t:
+        return {"Ник": "@" + n, "Telegram": "аккаунта нет или ник свободен"}
+    kind = "канал" if "subscriber" in extra else "группа" if "member" in extra else "бот" if n.lower().endswith("bot") else "пользователь"
+    return {"Ник": "@" + n, "Тип": kind, "Имя": title, "Описание": desc if desc and "You can contact" not in desc else "—",
+            "Подписчики или участники": extra if kind in ("канал", "группа") else "—",
+            "Фото профиля": "есть" if "tgme_page_photo_image" in t else "нет или скрыто", "Ссылка": f"https://t.me/{n}",
+            "Пояснение": "Telegram показывает имя, описание и фото только если владелец их не скрыл. Номер телефона по нику не узнать"}
+
+
+def youtube_channel(q):
+    s = q.strip()
+    if re.fullmatch(r"UC[\w-]{22}", s):
+        url = f"https://www.youtube.com/channel/{s}"
+    elif "youtube.com" in s:
+        url = _url(s)
+    else:
+        url = f"https://www.youtube.com/@{s.lstrip('@')}"
+    st, _, final, b = _req(url, headers={"User-Agent": T.BROWSER_UA, "Accept-Language": "ru,en;q=0.8"}, timeout=20, max_bytes=4_000_000)
+    t = b.decode("utf-8", "replace")
+    if st == 404:
+        return {"Запрос": s, "YouTube": "канал не найден"}
+    cid = (re.search(r'"externalId":"(UC[\w-]{22})"', t) or re.search(r'channel_id=(UC[\w-]{22})', t) or [None, None])[1]
+    subs = re.search(r'"subscriberCountText":\{[^}]*?"simpleText":"([^"]+)"', t) or re.search(r'"content":"([\d\s.,KMBкмлнтыс]+ (?:подписч|subscriber)[^"]*)"', t)
+    out = {"Запрос": s, "Канал": _meta(t, "og:title"), "Описание": (_meta(t, "og:description") or "—")[:600], "ID канала": cid or "—",
+           "Подписчики": subs.group(1) if subs else "скрыто", "Ссылка": final}
+    if cid:
+        try:
+            _, _, _, r = _req(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", headers={"User-Agent": T.UA}, timeout=15)
+            x = r.decode("utf-8", "replace")
+            vids = re.findall(r"<entry>[\s\S]*?<title>([^<]*)</title>[\s\S]*?<published>([^<]{10})", x)
+            out["Последние видео"] = [f"{d} · {html.unescape(ti)}" for ti, d in vids[:10]] or ["нет"]
+        except Exception:
+            pass
+    return out
+
+
+def minecraft_user(q):
+    n = _nick(q)
+    j = _json(f"https://api.mojang.com/users/profiles/minecraft/{n}", timeout=15)
+    if not j:
+        return {"Ник": n, "Minecraft": "аккаунта Java Edition с таким ником нет"}
+    u = j.get("id", "")
+    uuid = f"{u[:8]}-{u[8:12]}-{u[12:16]}-{u[16:20]}-{u[20:]}" if len(u) == 32 else u
+    return {"Ник": j.get("name"), "UUID": uuid, "Скин": f"https://mc-heads.net/body/{u}", "NameMC": f"https://namemc.com/profile/{uuid}",
+            "Пояснение": "UUID не меняется при смене ника: по нему на NameMC видны прежние ники и скины"}
+
+
+def roblox_user(q):
+    n = _nick(q)
+    j = _post_json("https://users.roblox.com/v1/usernames/users", {"usernames": [n], "excludeBannedUsers": False})
+    d = (j.get("data") or [None])[0]
+    if not d:
+        return {"Ник": n, "Roblox": "аккаунта нет"}
+    u = _json(f"https://users.roblox.com/v1/users/{d['id']}", timeout=15) or {}
+    return {"Ник": u.get("name") or n, "Отображаемое имя": u.get("displayName"), "ID": d["id"],
+            "Создан": (u.get("created") or "")[:10], "Заблокирован": "да" if u.get("isBanned") else "нет",
+            "О себе": u.get("description") or "—", "Профиль": f"https://www.roblox.com/users/{d['id']}/profile"}
+
+
+def tiktok_user(q):
+    n = q.strip().lstrip("@").split("/")[-1].lstrip("@")
+    if not re.fullmatch(r"[\w.]{2,24}", n):
+        raise ValueError("Введите ник TikTok")
+    st, _, _, b = _req(f"https://www.tiktok.com/@{n}", headers={"User-Agent": T.BROWSER_UA, "Accept-Language": "ru,en;q=0.8"},
+                       timeout=20, max_bytes=3_000_000)
+    t = b.decode("utf-8", "replace")
+    m = re.search(r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)</script>', t)
+    try:
+        info = json.loads(m.group(1))["__DEFAULT_SCOPE__"]["webapp.user-detail"]["userInfo"] if m else None
+    except (KeyError, ValueError):
+        info = None
+    if not info:
+        return {"Ник": n, "TikTok": "страница не отдала данные (TikTok часто закрывает их от программ)", "Ссылка": f"https://www.tiktok.com/@{n}"}
+    u, s = info.get("user", {}), info.get("stats", {})
+    created = datetime.datetime.utcfromtimestamp(u["createTime"]).date().isoformat() if u.get("createTime") else "—"
+    return {"Ник": "@" + (u.get("uniqueId") or n), "Имя": u.get("nickname"), "О себе": u.get("signature") or "—", "ID": u.get("id"),
+            "Создан": created, "Регион": u.get("region") or "—", "Подтверждён": "да" if u.get("verified") else "нет",
+            "Закрытый": "да" if u.get("privateAccount") else "нет", "Подписчики": s.get("followerCount"),
+            "Подписки": s.get("followingCount"), "Лайки": s.get("heartCount"), "Видео": s.get("videoCount"),
+            "Ссылка": f"https://www.tiktok.com/@{n}"}
+
+
+SNOWFLAKE = {"Discord": 1420070400000, "X / Twitter": 1288834974657}
+
+
+def snowflake(q):
+    d = re.sub(r"\D", "", q)
+    if not 15 <= len(d) <= 20:
+        raise ValueError("Введите числовой ID аккаунта, сообщения или сервера Discord либо твита и аккаунта X")
+    v = int(d)
+    out = {"ID": d}
+    for name, epoch in SNOWFLAKE.items():
+        ms = (v >> 22) + epoch
+        try:
+            dt = datetime.datetime.utcfromtimestamp(ms / 1000)
+        except (OverflowError, OSError, ValueError):
+            continue
+        if datetime.datetime(2006, 1, 1) <= dt <= datetime.datetime.utcnow() + datetime.timedelta(days=1):
+            out[f"Если это {name}"] = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+    out["Пояснение"] = ("В ID Discord и X зашита дата создания: так видно, когда создан аккаунт, сервер или отправлено сообщение. "
+                        "Старые ID аккаунтов X (до 2010) дат не содержат")
+    return out
+
+
 # =============================================================== регистрация
 RECON_TOOLS = {
+    "steam": lambda p: steam_user(p["q"]), "telegram_profile": lambda p: telegram_profile(p["q"]),
+    "youtube": lambda p: youtube_channel(p["q"]), "minecraft": lambda p: minecraft_user(p["q"]),
+    "roblox": lambda p: roblox_user(p["q"]), "tiktok": lambda p: tiktok_user(p["q"]), "snowflake": lambda p: snowflake(p["q"]),
     "cors": lambda p: cors_check(p["q"]), "cookies": lambda p: cookie_audit(p["q"]), "csp": lambda p: csp_analyze(p["q"]),
     "hsts": lambda p: hsts_check(p["q"]), "tls_versions": lambda p: tls_versions(p["q"]), "cert_sans": lambda p: cert_sans(p["q"]),
     "http_methods": lambda p: http_methods(p["q"]), "waf": lambda p: waf_detect(p["q"]),
