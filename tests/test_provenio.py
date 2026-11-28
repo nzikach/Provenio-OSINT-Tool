@@ -900,5 +900,92 @@ class PeopleTests(unittest.TestCase):
         self.assertIn("Саша", v["Уменьшительные и международные"])
 
 
+class ReconTests(unittest.TestCase):
+    """3.2: проверки защищённости сайтов и разведка — разбор ответов без сети (ответ сервера подменяется)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import email.message
+        import provenio_recon as R
+        cls.R = R
+        cls.Msg = email.message.Message
+
+    def fake(self, status=200, headers=(), body=""):
+        h = self.Msg()
+        for k, v in headers:
+            h[k] = v
+        self.R._req = lambda *a, **k: (status, h, "https://shop.example/", body.encode())
+
+    def tearDown(self):
+        import importlib
+        importlib.reload(self.R)
+
+    def test_registered_and_in_ui(self):
+        import provenio_ui as U
+        self.assertGreaterEqual(len(self.R.RECON_TOOLS), 40)
+        for name in self.R.RECON_TOOLS:
+            self.assertIn(name, T.TOOLS)
+            self.assertIn('{id:"%s",' % name, U.PAGE, name)
+
+    def test_cookie_flags(self):
+        self.fake(headers=[("Set-Cookie", "sessionid=1; Path=/"), ("Set-Cookie", "theme=dark; Secure; HttpOnly; SameSite=Lax")])
+        r = self.R.cookie_audit("shop.example")
+        self.assertEqual(len(r["Cookies"]), 2, "повторяющиеся Set-Cookie не должны теряться")
+        self.assertIn("sessionid: нет Secure", r["Итог"])
+        self.assertIn("sessionid: сессионная cookie без HttpOnly", r["Итог"])
+
+    def test_csp_weaknesses(self):
+        self.fake(headers=[("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com")])
+        issues = " ".join(self.R.csp_analyze("shop.example")["Итог"])
+        for part in ("unsafe-inline", "cdnjs", "object-src", "base-uri", "frame-ancestors"):
+            self.assertIn(part, issues)
+        self.fake()
+        self.assertEqual(self.R.csp_analyze("shop.example")["CSP"], "нет")
+
+    def test_cors_reflection(self):
+        h = self.Msg()
+        h["Access-Control-Allow-Origin"] = self.R.EVIL_ORIGIN
+        h["Access-Control-Allow-Credentials"] = "true"
+        self.R._req = lambda *a, **k: (200, h, "https://shop.example/", b"")
+        self.assertIn("критично", " ".join(self.R.cors_check("shop.example")["Итог"]))
+
+    def test_page_audits(self):
+        page = """<html><head><meta name="generator" content="WordPress 6.1.1">
+        <script src="https://cdn.other.net/lib.js"></script><script src="/app.js"></script>
+        <script src="http://ads.example/x.js"></script></head><body>
+        <form action="http://shop.example/login" method="get"><input type="password" name="pw"></form>
+        <form action="/pay" method="post"><input name="card"></form>
+        <script>gtag('config','G-ABCDEF1234');ym(12345678,'init')</script></body></html>"""
+        self.fake(headers=[("Server", "nginx/1.18.0")], body=page)
+        forms = " ".join(self.R.forms_audit("shop.example")["Итог"])
+        self.assertIn("без шифрования", forms)
+        self.assertIn("GET", forms)
+        self.assertIn("CSRF", forms)
+        self.assertEqual(self.R.mixed_content("shop.example")["Итог"], ["скрипты или формы по http: их можно подменить в сети"])
+        sri = self.R.sri_check("shop.example")
+        self.assertEqual(len(sri["Внешние скрипты и стили"]), 2)
+        tp = self.R.third_party("shop.example")
+        self.assertIn("G-ABCDEF1234", tp["ID Google"])
+        self.assertIn("12345678", tp["ID Метрики"])
+        self.assertEqual(self.R.clickjack("shop.example")["Итог"], "сайт можно встроить в iframe на чужой странице")
+
+    def test_offline_utilities(self):
+        u = self.R.url_parse("http://paypal.com@xn--pypal-4ve.com/a?next=//evil")
+        self.assertEqual(u["Хост"], "xn--pypal-4ve.com")
+        self.assertTrue(any("@" in w for w in u["Предупреждения"]))
+        ua = self.R.ua_parse("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 Edg/124.0")
+        self.assertEqual((ua["Браузер"], ua["Система"]), ("Edge 124.0", "Windows 10/11"))
+        self.assertEqual(self.R.ua_parse("curl/8.4.0")["Бот или скрипт"], "да")
+        pw = self.R.password_gen("16")
+        self.assertTrue(all(len(p) == 16 for p in pw["Пароли"]))
+        self.assertEqual(self.R._base_domain("a.b.example.co.uk"), "example.co.uk")
+        with self.assertRaises(ValueError):
+            self.R.ptr_sweep("10.0.0.0/16")
+        with self.assertRaises(ValueError):
+            self.R.osv_check("lodash 1.0")
+        with self.assertRaises(ValueError):
+            self.R.cve_poc("log4j")
+
+
 if __name__ == "__main__":
     unittest.main()

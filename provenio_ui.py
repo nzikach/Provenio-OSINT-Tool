@@ -26,6 +26,7 @@ import provenio as P
 import provenio_tools as TL
 import provenio_osint  # noqa: F401  (регистрирует новые инструменты в TL.TOOLS)
 import provenio_people  # noqa: F401  (3.0: email, телефон, ФИО)
+import provenio_recon  # noqa: F401  (3.2: защищённость сайтов, аккаунты, организации)
 import provenio_plus as X   # 2.1: фишинг, IP-радар, утечки, глобус, сценарии, ИИ-сводка
 import provenio_auth as A   # 2.2: локальная учётная запись
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
@@ -1431,7 +1432,9 @@ tr.on .rel i.f{background:var(--tx)}
 body.notcase #p-globe{height:calc(100vh - 88px)}
 #cv,#gcv{width:100%;height:100%;display:block;cursor:grab;touch-action:none}
 .legend{position:absolute;left:12px;bottom:10px;background:rgba(13,13,13,.9);border:1px solid var(--line);border-radius:var(--r);padding:5px 10px;display:flex;gap:14px;font-size:11.5px;color:var(--mu);pointer-events:none;flex-wrap:wrap;align-items:center}
-.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:8px;height:8px;border-radius:50%;display:inline-block}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.gctl{position:absolute;right:12px;top:12px;display:flex;gap:6px;align-items:center;font-size:12px;color:var(--mu);background:rgba(13,13,13,.92);border:1px solid var(--line);border-radius:var(--r);padding:4px 4px 4px 10px}
+.gctl .ghost{height:28px;padding:0 10px;font-size:12px}.legend i{width:8px;height:8px;border-radius:50%;display:inline-block}
 .legend i.sq{border-radius:2px}
 .ghud{position:absolute;left:12px;top:12px;width:250px;padding:12px;display:flex;flex-direction:column;gap:7px;background:rgba(13,13,13,.94);
  max-height:calc(100% - 24px);overflow:auto;border:1px solid var(--line2);border-radius:var(--r2)}
@@ -1794,9 +1797,10 @@ label.f input{height:36px}
   <div class="panel on" id="p-src"></div>
   <div class="panel" id="p-ents"><div class="chips" id="chips"></div><div id="ents"></div></div>
   <div class="panel" id="p-graph"><canvas id="cv"></canvas>
+   <div class="gctl"><span id="gcount"></span><button class="ghost" id="gall" hidden>Показать все</button><button class="ghost" id="gfit">По размеру</button></div>
    <div class="legend"><span><i class="sq" style="background:#f2f2f2"></i>источник</span><span><i style="background:#e8a07a"></i>email</span><span><i style="background:#7bd88f"></i>телефон</span>
    <span><i style="background:#8fb8f0"></i>домен</span><span><i style="background:#f0c674"></i>IP</span><span><i style="background:#f08a8a"></i>аккаунт</span><span><i style="background:#8a8a8a"></i>файл</span>
-   <span>клик по узлу — запустить инструмент и добавить находки в кейс</span></div></div>
+   <span>клик по узлу — инструменты · колесо — масштаб · двойной клик — по размеру</span></div></div>
   <div class="panel" id="p-time"><div class="tl tl2" id="tline"></div></div>
   <div class="panel" id="p-tools">
    <div class="ttop"><input id="tsearch" placeholder="Поиск инструмента" aria-label="Поиск инструмента">
@@ -2031,45 +2035,85 @@ $("#chips").onclick=e=>{const c=e.target.closest(".fc");if(c){ef=c.dataset.t;ren
 $("#ents").onclick=e=>{const r=e.target.closest(".ent");if(r)openDossier(+r.dataset.id)};
 
 /* ---------- граф с физикой ---------- */
-const cv=$("#cv"),cx=cv.getContext("2d"),G={nodes:[],edges:[],drag:null,hover:null};let W=0,H=0;const dpr=window.devicePixelRatio||1;
-function sizeCv(){W=cv.clientWidth;H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr}
+/* ---------- граф связей: сетка соседей вместо всех пар, остывание, лимит узлов, масштаб ----------
+   Раньше каждый кадр каждая точка отталкивалась от каждой (O(n²)) и симуляция не останавливалась.
+   Теперь отталкивание считается только между соседями по сетке, граф «остывает» и замирает,
+   а рисуется пакетами: все линии одним путём, точки — одним путём на тип. */
+const cv=$("#cv"),cx=cv.getContext("2d"),G={nodes:[],edges:[],drag:null,hover:null,alpha:0,view:{k:1,x:0,y:0},cap:200,total:0,fit:true,pan:null};
+let W=0,H=0;const dpr=Math.min(window.devicePixelRatio||1,2);
+function sizeCv(){W=cv.clientWidth;H=cv.clientHeight;cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);drawGraph()}
 window.addEventListener("resize",()=>{sizeCv();moveInk()});
-function buildGraph(){if(!st)return;const old=new Map(G.nodes.map(n=>[n.id,n])),idx=new Map();const w=W||800,h=H||500;
- const mk=(id,t,l)=>{const o=old.get(id),n={id,t,l,x:w/2+(Math.random()-.5)*260,y:h/2+(Math.random()-.5)*260,vx:0,vy:0,age:0};
-  if(o){n.x=o.x;n.y=o.y;n.age=o.age}idx.set(id,n);return n};
+function buildGraph(){if(!st)return;const old=new Map(G.nodes.map(n=>[n.id,n])),idx=new Map();
+ const c0=G.nodes.length?null:{x:(W||800)/2,y:(H||500)/2},spread=Math.max(240,Math.sqrt(st.entities.length+st.sources.length)*40);
+ const mk=(id,t,l)=>{const o=old.get(id),base=c0||{x:(W/2-G.view.x)/G.view.k,y:(H/2-G.view.y)/G.view.k};
+  const n=o?{...o,id,t,l}:{id,t,l,x:base.x+(Math.random()-.5)*spread,y:base.y+(Math.random()-.5)*spread,vx:0,vy:0,age:0};idx.set(id,n);return n};
  const nodes=st.sources.map(s=>mk("s"+s.id,"src",host(s.url)+" #"+s.id)),edges=[];
- // большой кейс: показываем пересечения (2+ источника) и находки двух последних источников
- const recent=new Set(st.sources.slice(-2).map(s=>s.id));
- const E=st.entities.length>250?st.entities.filter(e=>e.src.length>1||e.src.some(i=>recent.has(i))).slice(0,400):st.entities;
- E.forEach(e=>{nodes.push(mk("e"+e.id,e.type,e.value));e.src.forEach(i=>{const a=idx.get("s"+i);if(a)edges.push([a,idx.get("e"+e.id)])})});
- G.nodes=nodes;G.edges=edges}
-function nearest(x,y){let b=null,bd=1e9;const lim=matchMedia("(pointer:coarse)").matches?26:15;for(const n of G.nodes){const d=Math.hypot(n.x-x,n.y-y);if(d<lim&&d<bd){b=n;bd=d}}return b}
+ // сначала сущности, которые подтверждают несколько источников, затем по достоверности
+ const E=[...st.entities].sort((a,b)=>b.src.length-a.src.length||b.conf-a.conf);
+ G.total=E.length;const show=G.cap?E.slice(0,G.cap):E;
+ show.forEach(e=>{nodes.push(mk("e"+e.id,e.type,e.value));e.src.forEach(i=>{const a=idx.get("s"+i);if(a)edges.push([a,idx.get("e"+e.id)])})});
+ const fresh=nodes.some(n=>!old.has(n.id));
+ G.nodes=nodes;G.edges=edges;if(fresh||!G.nodes.length)G.alpha=1;if(!old.size)G.fit=true;graphInfo();loops();drawGraph()}
+function graphInfo(){const el=$("#gcount");if(!el)return;const shown=G.nodes.length-(st?st.sources.length:0);
+ el.textContent=G.total>shown?`Показано ${shown} из ${G.total} сущностей`:`${G.total} сущностей`;
+ $("#gall").hidden=!(G.total>shown||G.cap===0&&G.total>200);$("#gall").textContent=G.cap?"Показать все":"Только 200 главных"}
+function graphStep(){const N=G.nodes,a=G.alpha,R=110,R2=R*R,grid=new Map(),key=(x,y)=>x*73856093^y*19349663;
+ for(const n of N){const k=key(Math.floor(n.x/R),Math.floor(n.y/R));let c=grid.get(k);if(!c)grid.set(k,c=[]);c.push(n)}
+ let cxm=0,cym=0;for(const n of N){cxm+=n.x;cym+=n.y}cxm/=N.length||1;cym/=N.length||1;
+ for(const n of N){n.age=Math.min(1,n.age+.05);const gx=Math.floor(n.x/R),gy=Math.floor(n.y/R);
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){const c=grid.get(key(gx+i,gy+j));if(!c)continue;
+   for(const m of c){if(m===n)continue;let dx=n.x-m.x,dy=n.y-m.y,d2=dx*dx+dy*dy;if(d2>R2)continue;if(d2<.01){dx=Math.random()-.5;dy=Math.random()-.5;d2=.5}
+    const f=900*a/(d2+40);n.vx+=dx*f;n.vy+=dy*f}}
+  n.vx+=(cxm-n.x)*.0025*a;n.vy+=(cym-n.y)*.0025*a}
+ for(const[s,e]of G.edges){const dx=e.x-s.x,dy=e.y-s.y,d=Math.hypot(dx,dy)||1,f=(d-70)*.04*a/d;s.vx+=dx*f*.3;s.vy+=dy*f*.3;e.vx-=dx*f;e.vy-=dy*f}
+ for(const n of N){if(n===G.drag){n.vx=n.vy=0;continue}n.vx*=.55;n.vy*=.55;n.x+=Math.max(-30,Math.min(30,n.vx));n.y+=Math.max(-30,Math.min(30,n.vy))}
+ G.alpha*=.975}
+function graphFit(quiet){const N=G.nodes;if(!N.length||!W)return;let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
+ for(const n of N){x0=Math.min(x0,n.x);y0=Math.min(y0,n.y);x1=Math.max(x1,n.x);y1=Math.max(y1,n.y)}
+ const k=Math.max(.15,Math.min(2,Math.min((W-80)/((x1-x0)||1),(H-110)/((y1-y0)||1))));
+ G.view={k,x:W/2-(x0+x1)/2*k,y:(H-30)/2-(y0+y1)/2*k};if(!quiet)drawGraph()}
+function drawGraph(){if(!W)return;const v=G.view,hv=G.hover,N=G.nodes;
+ cx.setTransform(dpr,0,0,dpr,0,0);cx.clearRect(0,0,W,H);cx.setTransform(dpr*v.k,0,0,dpr*v.k,dpr*v.x,dpr*v.y);
+ const near=new Set();if(hv){near.add(hv);for(const[a,b]of G.edges){if(a===hv)near.add(b);else if(b===hv)near.add(a)}}
+ cx.lineWidth=1/v.k;cx.strokeStyle=hv?"rgba(255,255,255,.05)":"rgba(255,255,255,.11)";cx.beginPath();
+ for(const[a,b]of G.edges){cx.moveTo(a.x,a.y);cx.lineTo(b.x,b.y)}cx.stroke();
+ if(hv){cx.strokeStyle="rgba(255,255,255,.7)";cx.lineWidth=1.5/v.k;cx.beginPath();for(const[a,b]of G.edges)if(a===hv||b===hv){cx.moveTo(a.x,a.y);cx.lineTo(b.x,b.y)}cx.stroke()}
+ const by={};for(const n of N)(by[n.t]||(by[n.t]=[])).push(n);
+ for(const dim of[true,false])for(const t in by){cx.fillStyle=TY[t]||"#999";cx.globalAlpha=dim?.18:1;cx.beginPath();let any=false;
+  for(const n of by[t]){if(!!(hv&&!near.has(n))!==dim)continue;any=true;const e=1-Math.pow(1-n.age,3),r=(t==="src"?8:5)*Math.max(.2,e)*(n===hv?1.5:1);
+   if(t==="src"){cx.rect(n.x-r,n.y-r,r*2,r*2)}else{cx.moveTo(n.x+r,n.y);cx.arc(n.x,n.y,r,0,6.2832)}}
+  if(any)cx.fill()}
+ cx.globalAlpha=1;if(hv){cx.strokeStyle="#fff";cx.lineWidth=1.5/v.k;cx.beginPath();cx.arc(hv.x,hv.y,(hv.t==="src"?12:8),0,6.2832);cx.stroke()}
+ const fs=11/v.k,many=N.length>150&&v.k<.8;cx.font=`${fs}px Segoe UI,sans-serif`;cx.textAlign="center";cx.fillStyle="#cfcfcf";
+ for(const n of N){if(!(near.has(n)||(n.t==="src"&&!many)))continue;cx.fillText(n.l.slice(0,34),n.x,n.y+(n.t==="src"?8:5)+fs*1.25)}}
+const toWorld=(sx,sy)=>[(sx-G.view.x)/G.view.k,(sy-G.view.y)/G.view.k];
+function nearest(x,y){let b=null,bd=1e9;const lim=(matchMedia("(pointer:coarse)").matches?26:14)/G.view.k;
+ for(const n of G.nodes){const dx=n.x-x,dy=n.y-y;if(Math.abs(dx)>lim||Math.abs(dy)>lim)continue;const d=Math.hypot(dx,dy);if(d<lim&&d<bd){b=n;bd=d}}return b}
 const pt=e=>{const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
 let downAt=null;
-cv.onpointerdown=e=>{const[x,y]=pt(e);downAt=[e.clientX,e.clientY];G.drag=nearest(x,y);if(G.drag)cv.style.cursor="grabbing"};
-window.addEventListener("pointerup",e=>{const n=G.drag;G.drag=null;cv.style.cursor="grab";
+cv.onpointerdown=e=>{const[sx,sy]=pt(e),[x,y]=toWorld(sx,sy);downAt=[e.clientX,e.clientY];G.drag=nearest(x,y);
+ if(G.drag){cv.style.cursor="grabbing";G.alpha=Math.max(G.alpha,.25);G.fit=false;loops()}else{G.pan={sx,sy,x:G.view.x,y:G.view.y};cv.style.cursor="grabbing"}
+ cv.setPointerCapture&&cv.setPointerCapture(e.pointerId)};
+window.addEventListener("pointerup",e=>{const n=G.drag;G.drag=null;G.pan=null;cv.style.cursor="grab";
  if(n&&downAt&&Math.hypot(e.clientX-downAt[0],e.clientY-downAt[1])<5)pivotMenu(n,e.clientX,e.clientY);downAt=null});
-cv.onpointermove=e=>{const[x,y]=pt(e);if(G.drag){G.drag.x=x;G.drag.y=y;G.drag.vx=G.drag.vy=0}G.hover=nearest(x,y)};
-cv.onpointerleave=()=>G.hover=null;
-let GRAF=0;function tick(){if(tab!=="graph"||!W||document.hidden||modalOpen()){GRAF=0;return}GRAF=requestAnimationFrame(tick);const N=G.nodes;
- for(let i=0;i<N.length;i++){const a=N[i];a.age=Math.min(1,a.age+.04);
-  for(let j=i+1;j<N.length;j++){const b=N[j];let dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy+.5,m=Math.sqrt(d2),f=2800/d2;dx/=m;dy/=m;a.vx+=dx*f;a.vy+=dy*f;b.vx-=dx*f;b.vy-=dy*f}
-  a.vx+=(W/2-a.x)*.0016;a.vy+=(H/2-a.y)*.0016}
- for(const[a,b]of G.edges){const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1,f=(d-95)*.012;a.vx+=dx/d*f;a.vy+=dy/d*f;b.vx-=dx/d*f;b.vy-=dy/d*f}
- for(const n of N){if(n===G.drag)continue;n.vx*=.84;n.vy*=.84;n.x=Math.min(W-20,Math.max(20,n.x+n.vx));n.y=Math.min(H-20,Math.max(20,n.y+n.vy))}
- cx.setTransform(dpr,0,0,dpr,0,0);cx.clearRect(0,0,W,H);const hv=G.hover,near=new Set();
- if(hv){near.add(hv);G.edges.forEach(([a,b])=>{if(a===hv)near.add(b);if(b===hv)near.add(a)})}
- for(const[a,b]of G.edges){const hot=hv&&(a===hv||b===hv);cx.strokeStyle=hot?"rgba(255,255,255,.75)":"rgba(255,255,255,.12)";cx.lineWidth=hot?1.8:1;cx.beginPath();cx.moveTo(a.x,a.y);cx.lineTo(b.x,b.y);cx.stroke()}
- for(const n of N){const c=TY[n.t]||"#999",e=1-Math.pow(1-n.age,3),dim=hv&&!near.has(n),r=(n.t==="src"?9:6)*e*(n===hv?1.4:1);
-  cx.globalAlpha=dim?.22:1;cx.fillStyle=c;cx.beginPath();
-  if(n.t==="src")cx.roundRect?cx.roundRect(n.x-r,n.y-r,r*2,r*2,3):cx.rect(n.x-r,n.y-r,r*2,r*2);else cx.arc(n.x,n.y,r,0,7);cx.fill();if(n===hv){cx.strokeStyle="#fff";cx.lineWidth=1.5;cx.stroke()}
-  if(n.t==="src"||near.has(n)){cx.fillStyle="#d4d4d4";cx.font="11px Segoe UI,sans-serif";cx.textAlign="center";cx.fillText(n.l.slice(0,34),n.x,n.y+r+14)}}
- cx.globalAlpha=1}
+cv.onpointermove=e=>{const[sx,sy]=pt(e),[x,y]=toWorld(sx,sy);
+ if(G.pan){G.view.x=G.pan.x+sx-G.pan.sx;G.view.y=G.pan.y+sy-G.pan.sy;G.fit=false;drawGraph();return}
+ if(G.drag){G.drag.x=x;G.drag.y=y;G.alpha=Math.max(G.alpha,.12);loops();return}
+ const h=nearest(x,y);if(h!==G.hover){G.hover=h;if(!GRAF)drawGraph()}};
+cv.onpointerleave=()=>{if(G.hover){G.hover=null;if(!GRAF)drawGraph()}};
+cv.addEventListener("wheel",e=>{e.preventDefault();const[sx,sy]=pt(e),v=G.view,k=Math.max(.1,Math.min(5,v.k*Math.exp(-e.deltaY*.0015)));
+ v.x=sx-(sx-v.x)*k/v.k;v.y=sy-(sy-v.y)*k/v.k;v.k=k;G.fit=false;if(!GRAF)drawGraph()},{passive:false});
+cv.ondblclick=()=>graphFit();
+$("#gfit").onclick=()=>graphFit();
+$("#gall").onclick=()=>{G.cap=G.cap?0:200;G.fit=true;buildGraph()};
+let GRAF=0;function tick(){if(tab!=="graph"||!W||document.hidden||modalOpen()){GRAF=0;return}
+ if(G.alpha>.015||G.drag){graphStep();if(G.fit&&G.alpha<.5)graphFit(1);drawGraph();GRAF=requestAnimationFrame(tick)}
+ else{GRAF=0;if(G.fit){graphFit();G.fit=false}drawGraph()}}
 
 /* =================== ПИВОТЫ (Maltego-подобно) =================== */
 const PIVOTS={
- domain:["site_recon","dns","whois","subdomains","harvester","lookalikes","phishing","tracking","domain_history","reputation","leaks","email_sec","wayback_urls","secrets"],
- ip:["ip_radar","ip_info","internetdb","asn","reputation","reverse_dns","reverse_ip"],
+ domain:["site_recon","dns","whois","subdomains_multi","takeover","tech_cve","harvester","lookalikes","phishing","tracking","third_party","domain_history","reputation","leaks","email_sec","spf_tree","dnssec","cert_sans","wayback_urls","wayback_params","secrets"],
+ ip:["ip_radar","ip_info","internetdb","greynoise","passive_dns","asn","reputation","reverse_dns","reverse_ip"],
  email:["email_profile","email_gravatar","email_pgp","email_github","email_to_username","email_provider","email_disposable","leaks","email_dorks","reputation"],
  phone:["phone_profile","phone_messengers","phone_dorks","phone_spam","phone_formats","phone_time"],
  account:["username","github","telegram"]};
@@ -2242,6 +2286,50 @@ const TOOLS=[
  {id:"luhn",cat:"Утилиты",tn:"Проверка Луна",td:"Валидность карты/IMEI по алгоритму Luhn",ph:"4111 1111 1111 1111"},
  {id:"base",cat:"Утилиты",tn:"Системы счисления",td:"dec · hex · oct · bin",ph:"255 или 0xff"},
  {id:"dork",cat:"Утилиты",tn:"Google Dorks",td:"Готовые поисковые запросы по домену",ph:"example.com"},
+ {id:"cors",cat:"Защищённость сайта",tn:"CORS",td:"Отражает ли сайт чужой Origin и разрешает ли cookies: утечка данных на другие сайты",ph:"example.com"},
+ {id:"cookies",cat:"Защищённость сайта",tn:"Флаги cookies",td:"Secure, HttpOnly, SameSite у каждой cookie, сессионные cookies без защиты",ph:"example.com"},
+ {id:"csp",cat:"Защищённость сайта",tn:"Content-Security-Policy",td:"Разбор CSP: unsafe-inline, широкие источники, CDN с обходами, нет object-src и base-uri",ph:"example.com"},
+ {id:"hsts",cat:"Защищённость сайта",tn:"HSTS и preload",td:"Срок HSTS, includeSubDomains и наличие в preload-списке браузеров",ph:"example.com"},
+ {id:"tls_versions",cat:"Защищённость сайта",tn:"Версии TLS",td:"Какие версии TLS принимает сервер: устаревшие 1.0 и 1.1 пора отключать",ph:"example.com"},
+ {id:"cert_sans",cat:"Защищённость сайта",tn:"Имена в сертификате",td:"Все домены из сертификата, срок действия, организация. Другие домены владельца",ph:"example.com"},
+ {id:"http_methods",cat:"Защищённость сайта",tn:"HTTP-методы",td:"Что сервер отвечает на OPTIONS: объявлены ли PUT, DELETE, TRACE",ph:"example.com"},
+ {id:"waf",cat:"Защищённость сайта",tn:"WAF и CDN",td:"Cloudflare, Akamai, Imperva, DDoS-Guard, Qrator и другие: по заголовкам и cookies",ph:"example.com"},
+ {id:"js_endpoints",cat:"Защищённость сайта",tn:"Пути API из JavaScript",td:"Скрипты страницы: скрытые API, админки, внутренние адреса и внешние сервисы",ph:"example.com"},
+ {id:"sourcemaps",cat:"Защищённость сайта",tn:"Карты исходников",td:"Открыты ли .map-файлы: по ним восстанавливается исходный код фронтенда",ph:"example.com"},
+ {id:"mixed_content",cat:"Защищённость сайта",tn:"Смешанный контент",td:"Скрипты, формы и ресурсы по http на https-странице",ph:"example.com"},
+ {id:"sri",cat:"Защищённость сайта",tn:"Целостность внешних скриптов",td:"Скрипты и стили с CDN без атрибута integrity",ph:"example.com"},
+ {id:"forms",cat:"Защищённость сайта",tn:"Формы на странице",td:"Куда уходят данные, пароль по http или GET, POST без CSRF-токена",ph:"example.com/login"},
+ {id:"clickjack",cat:"Защищённость сайта",tn:"Кликджекинг",td:"Можно ли встроить сайт в чужую страницу. Готовая проверочная страница",ph:"example.com"},
+ {id:"http_raw",cat:"Защищённость сайта",tn:"Сырой ответ сервера",td:"Код ответа, все заголовки и начало тела без перехода по редиректам",ph:"example.com"},
+ {id:"wayback_params",cat:"Защищённость сайта",tn:"Параметры из веб-архива",td:"Все параметры адресов сайта из архива. Кандидаты на редиректы, LFI, SSRF",ph:"example.com"},
+ {id:"takeover",cat:"Защищённость сайта",tn:"Захват поддоменов",td:"CNAME поддоменов на удалённые облачные ресурсы: GitHub Pages, S3, Heroku, Azure",ph:"example.com"},
+ {id:"tech_cve",cat:"Защищённость сайта",tn:"Версии ПО и CVE",td:"Версии сервера, PHP, CMS из заголовков и кандидаты CVE по базе NVD",ph:"example.com"},
+ {id:"osv",cat:"Информационная безопасность",tn:"Уязвимости пакета (OSV)",td:"npm, PyPI, Maven, Go, NuGet, RubyGems, crates: известные уязвимости версии",ph:"npm lodash 4.17.15"},
+ {id:"cve_poc",cat:"Информационная безопасность",tn:"PoC для CVE",td:"Публичные proof-of-concept на GitHub и ссылки по номеру CVE",ph:"CVE-2021-44228"},
+ {id:"greynoise",cat:"Информационная безопасность",tn:"GreyNoise",td:"Сканирует ли IP интернет массово или это известный сервис",ph:"8.8.8.8"},
+ {id:"hashlookup",cat:"Информационная безопасность",tn:"Хэш в базе известных файлов",td:"CIRCL hashlookup и NSRL: системный файл или неизвестный",ph:"MD5, SHA-1 или SHA-256"},
+ {id:"spf_tree",cat:"Сеть и домены",tn:"Дерево SPF",td:"Все include с подсчётом DNS-запросов (лимит 10), +all и ?all",ph:"example.com"},
+ {id:"dnssec",cat:"Сеть и домены",tn:"DNSSEC",td:"Подписана ли зона и проверяется ли цепочка резолвером",ph:"example.com"},
+ {id:"subdomains_multi",cat:"Сеть и домены",tn:"Поддомены из 4 источников",td:"crt.sh, HackerTarget, Anubis, AlienVault OTX и проверка, какие резолвятся",ph:"example.com"},
+ {id:"passive_dns",cat:"Сеть и домены",tn:"История DNS",td:"На какие IP указывал домен и какие домены были на IP (AlienVault OTX)",ph:"example.com или IP"},
+ {id:"ptr_sweep",cat:"Сеть и домены",tn:"PTR по подсети",td:"Обратные DNS-имена всех адресов подсети до /24",ph:"93.184.216.0/28"},
+ {id:"cert_org",cat:"Разведка организации",tn:"Сертификаты организации",td:"Домены компании по полю O= в сертификатах (crt.sh)",ph:"GitHub, Inc."},
+ {id:"lei",cat:"Разведка организации",tn:"Компания по LEI",td:"Международный реестр юрлиц GLEIF: адреса, статус, регистрационный номер",ph:"Kaspersky"},
+ {id:"wikidata",cat:"Разведка организации",tn:"Wikidata",td:"Человек или организация: даты, должности, сайты, соцсети, другие имена",ph:"Лаборатория Касперского"},
+ {id:"third_party",cat:"Разведка организации",tn:"Трекеры и сторонние сервисы",td:"Аналитика, пиксели, ID счётчиков и все сторонние домены страницы",ph:"example.com"},
+ {id:"ua_parse",cat:"Утилиты",tn:"Разбор User-Agent",td:"Браузер, система, устройство, бот или скрипт",ph:"строка User-Agent"},
+ {id:"url_parse",cat:"Утилиты",tn:"Разбор URL",td:"Части адреса, Unicode-домен, трюки с @, подозрительные зоны и признаки атак",ph:"https://example.com/path?x=1"},
+ {id:"password_gen",cat:"Утилиты",tn:"Генератор паролей",td:"Стойкие пароли и фразы-пароли на вашем компьютере",ph:"длина, например 24"},
+ {id:"hn_user",cat:"OSINT: аккаунты",tn:"Hacker News",td:"Профиль, карма, дата регистрации, о себе",ph:"ник"},
+ {id:"keybase",cat:"OSINT: аккаунты",tn:"Keybase",td:"Имя и криптографически подтверждённые аккаунты в других сетях",ph:"ник"},
+ {id:"bluesky",cat:"OSINT: аккаунты",tn:"Bluesky",td:"Профиль, DID, подписчики, дата создания",ph:"ник или ник.bsky.social"},
+ {id:"gitlab_user",cat:"OSINT: аккаунты",tn:"GitLab",td:"Профиль и публичные проекты",ph:"ник"},
+ {id:"dockerhub",cat:"OSINT: аккаунты",tn:"Docker Hub",td:"Профиль, компания, публичные образы и загрузки",ph:"ник"},
+ {id:"npm_user",cat:"OSINT: аккаунты",tn:"npm",td:"Пакеты автора и email из метаданных пакетов",ph:"ник"},
+ {id:"codeberg",cat:"OSINT: аккаунты",tn:"Codeberg",td:"Профиль, сайт, репозитории",ph:"ник"},
+ {id:"chess",cat:"OSINT: аккаунты",tn:"Chess.com и Lichess",td:"Профили, имя, страна, даты активности",ph:"ник"},
+ {id:"gravatar_user",cat:"OSINT: аккаунты",tn:"Gravatar по нику",td:"Профиль, имя, привязанные аккаунты и ссылки",ph:"ник"},
+ {id:"crypto_alt",cat:"OSINT: люди",tn:"Litecoin, Dogecoin, Dash",td:"Баланс, обороты и последние транзакции адреса (BlockCypher)",ph:"адрес L…, D… или X…"},
  {id:"transform",cat:"Утилиты",tn:"Кодирование",td:"base64 · hex · url · rot13 · binary",ph:"текст",tf:1},
 ];
 let toolCat="все",toolQ="";const RES={};
