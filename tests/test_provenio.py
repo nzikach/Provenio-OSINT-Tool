@@ -779,5 +779,126 @@ class UITests(unittest.TestCase):
             srv.shutdown()
 
 
+class PeopleTests(unittest.TestCase):
+    """3.0: категория «Файл» и инструменты по email, телефону и ФИО (логика без сети)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import provenio_people as PP
+        cls.PP = PP
+
+    def test_image_names_are_files_not_emails(self):
+        html = '<p>ivan@corp.ru logo@2x.png icon@3x.webp</p><a href="mailto:hr@corp.ru">hr</a>' \
+               '<a href="https://t.me/+79991234567">chat</a>'
+        ents, _ = P.extract_entities(html, "https://site.com")
+        self.assertIn(("email", "ivan@corp.ru"), ents)
+        self.assertIn(("email", "hr@corp.ru"), ents)
+        self.assertIn(("file", "logo@2x.png"), ents)
+        self.assertIn(("file", "icon@3x.webp"), ents)
+        self.assertFalse(any(t == "account" for t, v in ents), "ссылка на чат по номеру — не аккаунт")
+        self.assertIn(("file", "bg@2x.jpg"), P.extract_entities_data({"x": "url(bg@2x.jpg)"}))
+
+    def test_old_png_emails_migrate_to_files(self):
+        d = tempfile.mkdtemp(prefix="pv_mig_")
+        db, snaps = os.path.join(d, "t.db"), os.path.join(d, "s")
+        s = P.Store(db, snaps)
+        cid = s.add_case("m")
+        s.db.execute("INSERT INTO entities(case_id,type,value) VALUES(?,?,?)", (cid, "email", "logo@2x.png"))
+        s.db.execute("INSERT INTO entities(case_id,type,value) VALUES(?,?,?)", (cid, "email", "a@b.com"))
+        s.db.commit()
+        s.db.close()
+        s2 = P.Store(db, snaps)
+        rows = {(r["type"], r["value"]) for r in s2.db.execute("SELECT type, value FROM entities WHERE case_id=?", (cid,))}
+        self.assertEqual(rows, {("file", "logo@2x.png"), ("email", "a@b.com")})
+
+    def test_all_people_tools_registered_and_in_ui(self):
+        import provenio_ui as U
+        self.assertGreaterEqual(len(self.PP.PEOPLE_TOOLS), 30)
+        for name in self.PP.PEOPLE_TOOLS:
+            self.assertIn(name, T.TOOLS)
+            self.assertIn('{id:"%s",' % name, U.PAGE, name)
+
+    def test_phone_parsing(self):
+        p = self.PP._parse_phone("8 (916) 123-45-67")
+        self.assertEqual((p["e164"], p["country"]), ("+79161234567", "Россия"))
+        self.assertTrue(p["assumed"])
+        p = self.PP._parse_phone("+7 701 123 45 67")
+        self.assertEqual((p["country"], self.PP._operator(p), self.PP._ptype(p)), ("Казахстан", "Kcell / Activ", "мобильный"))
+        self.assertEqual(self.PP._parse_phone("+998 90 123 45 67")["country"], "Узбекистан")
+        self.assertIn("платный", self.PP._ptype(self.PP._parse_phone("8 809 505-00-00")))
+        self.assertIn("бесплатный", self.PP._ptype(self.PP._parse_phone("+1 800 555 0100")))
+        self.assertEqual(self.PP._operator(self.PP._parse_phone("+375 29 512 34 56")), "МТС")
+        self.assertFalse(self.PP._parse_phone("+7 916 123")["valid"])
+        with self.assertRaises(ValueError):
+            self.PP._parse_phone("12")
+        fm = self.PP._formats(self.PP._parse_phone("+79161234567"))
+        for f in ("+7 (916) 123-45-67", "89161234567", "8-916-123-45-67", "916 123 45 67"):
+            self.assertIn(f, fm)
+
+    def test_phone_text_and_bulk(self):
+        r = self.PP.phone_extract("Тел. +7 (916) 123-45-67, 8 701 222 33 44; дата 2024-05-01")
+        self.assertEqual(r["Найдено номеров"], 2)
+        r = self.PP.phone_bulk("+79161234567\n8 916 123-45-67\nмусор")
+        self.assertEqual((r["Уникальных номеров"], r["Дубликатов"], r["Не распознано"]), (1, 1, ["мусор"]))
+
+    def test_dst_and_timezones(self):
+        import datetime as dt
+        self.assertTrue(self.PP._dst("49", dt.datetime(2026, 7, 1, 12)))
+        self.assertFalse(self.PP._dst("49", dt.datetime(2026, 12, 1, 12)))
+        self.assertTrue(self.PP._dst("1", dt.datetime(2026, 7, 1, 12)))
+        self.assertFalse(self.PP._dst("7", dt.datetime(2026, 7, 1, 12)))
+        r = self.PP._local_time(self.PP._parse_phone("+79161234567"), region="Новосибирская обл.")
+        self.assertIn("UTC+7", r["Местное время"])
+
+    def test_registry_parser(self):
+        rows = self.PP.parse_ru_registry("АВС/ DEF;От;До;Емкость;Оператор;Регион;ИНН\n"
+                                         "916;0000000;1999999;2000000;ПАО \"МТС\";г. Москва и Московская область;7740000076\n")
+        self.assertEqual(rows, [(916, 0, 1999999, 'ПАО "МТС"', "г. Москва и Московская область")])
+
+    def test_email_logic(self):
+        canon, rules = self.PP._normalize("ivan.petrov+shop", "googlemail.com")
+        self.assertEqual(canon, "ivanpetrov@gmail.com")
+        self.assertEqual(len(rules), 3)
+        self.assertEqual(self.PP._normalize("ivan-petrov", "ya.ru")[0], "ivan.petrov@ya.ru")
+        self.assertEqual(self.PP._domain_class("mailinator.com")[0], "одноразовая почта")
+        self.assertEqual(self.PP._domain_class("duck.com")[0], "алиас-сервис")
+        self.assertEqual(self.PP._domain_class("gmail.com")[0], "бесплатный почтовый сервис")
+        hints = " ".join(self.PP._local_hints("ivan.petrov1990"))
+        self.assertIn("Ivan Petrov", hints)
+        self.assertIn("1990", hints)
+        self.assertIn("ролевой", " ".join(self.PP._local_hints("support")))
+        self.assertEqual(self.PP._provider(["aspmx.l.google.com"]), "Google (Gmail / Workspace)")
+        self.assertEqual(self.PP._provider(["mx.yandex.net"]), "Яндекс 360")
+        with self.assertRaises(ValueError):
+            self.PP._email("not-an-email")
+        self.assertEqual(self.PP.email_hashes("A@B.com")["Адрес"]["MD5"], "357a20e8c56e69d6f9734d23ef9517e8")
+
+    def test_pgp_uid_parser(self):
+        uid = "Ivan Petrov <ivan@example.com>".encode()
+        packet = bytes([0x80 | (13 << 2), len(uid)]) + uid
+        armored = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nComment: x\n\n" + base64.b64encode(packet).decode() + \
+                  "\n=AAAA\n-----END PGP PUBLIC KEY BLOCK-----"
+        self.assertEqual(self.PP._pgp_uids(armored), ["Ivan Petrov <ivan@example.com>"])
+
+    def test_ids_and_names(self):
+        self.assertEqual(self.PP.imei_check("490154203237518")["Проверка"], "верная")
+        self.assertIn("неверная", self.PP.imei_check("490154203237519")["Проверка"])
+        self.assertEqual(self.PP.inn_check("7707083893")["Контрольная сумма"], "верна")
+        self.assertEqual(self.PP.inn_check("500100732259")["Документ"], "ИНН физлица или ИП (РФ)")
+        for serial in range(1, 60):                      # синтетический ИИН: 1 января 1990, мужчина
+            body = "9001013" + f"{serial:04d}"
+            iin = next((body + str(c) for c in range(10) if self.PP._kz_iin(body + str(c))), None)
+            if iin:
+                break
+        r = self.PP._kz_iin(iin)
+        self.assertEqual((r["Дата рождения из ИИН"], r["Пол из ИИН"]), ("1990-01-01", "мужской"))
+        t = self.PP.name_translit("Пётр Щукин")
+        self.assertEqual(t["Загранпаспорт РФ (ICAO, с 2014)"], "Petr Shchukin")
+        self.assertEqual(self.PP.name_translit("Aleksandr Petrov")["Кириллица (предположение)"], "Александр Петров")
+        v = self.PP.name_variants("Александр Петров")
+        self.assertEqual(v["Фамилия в другом роде"], "Петрова")
+        self.assertIn("Саша", v["Уменьшительные и международные"])
+
+
 if __name__ == "__main__":
     unittest.main()

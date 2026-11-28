@@ -38,7 +38,7 @@ import urllib.error
 from html.parser import HTMLParser
 
 APP_NAME = "Provenio"
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 FROZEN = getattr(sys, "frozen", False)
 BASE_DIR = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 # каталог с ресурсами (в exe PyInstaller распаковывает их во временную папку)
@@ -101,7 +101,23 @@ FILE_EXT = {"js", "css", "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "jso
             "php", "asp", "aspx", "jsp", "xml", "txt", "pdf", "zip", "gz", "rar", "exe", "dll", "py",
             "md", "csv", "log", "bak", "sql", "env", "map", "woff", "woff2", "ttf", "mp4", "mp3", "doc",
             "docx", "xls", "xlsx", "ppt", "pptx", "yml", "yaml", "ini", "conf", "cfg", "sh", "bat", "local"}
-SERVICE_HOSTS = {"shodan.io", "google.com", "lens.google.com", "bing.com", "yandex.com", "yandex.ru",
+# Расширения файлов, которые не бывают доменными зонами: «logo@2x.png» — картинка, а не email.
+ASSET_EXT = {"png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "bmp", "tif", "tiff", "ico", "heic",
+             "css", "js", "mjs", "map", "woff", "woff2", "ttf", "otf", "eot", "mp3", "mp4", "webm", "ogg", "wav",
+             "json", "xml", "pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "php", "asp", "aspx", "jsp", "htm", "html"}
+
+
+def email_kind(addr):
+    """("email", адрес) или ("file", имя), если «зона» адреса — расширение файла."""
+    addr = addr.lower().strip(".")
+    return ("file" if addr.rsplit(".", 1)[-1] in ASSET_EXT else "email"), addr
+
+
+SERVICE_HOSTS = {"wa.me", "api.whatsapp.com", "duckduckgo.com", "tellows.com", "shouldianswer.com", "zvonili.com",
+                 "ktozvonil.net", "neberitrubku.ru", "800notes.com", "keyserver.ubuntu.com", "keys.openpgp.org",
+                 "libravatar.org", "seccdn.libravatar.org", "en.gravatar.com", "egrul.nalog.ru", "nalog.ru",
+                 "pb.nalog.ru", "stat.gov.kz", "signal.me",
+                 "shodan.io", "google.com", "lens.google.com", "bing.com", "yandex.com", "yandex.ru",
                  "tineye.com", "archive.org", "web.archive.org", "crt.sh", "gravatar.com",
                  "builtwith.com", "publicwww.com", "virustotal.com", "urlscan.io", "otx.alienvault.com",
                  "nvd.nist.gov", "blockstream.info", "eth.blockscout.com", "stat.ripe.net",
@@ -174,12 +190,12 @@ def extract_entities(html_text, base_url):
     found = set()
 
     for m in RE_EMAIL.findall(text):
-        found.add(("email", m.lower().strip(".")))
+        found.add(email_kind(m))
     for href in p.links:
         if href.lower().startswith("mailto:"):
             addr = href[7:].split("?")[0].strip().lower()
             if RE_EMAIL.fullmatch(addr):
-                found.add(("email", addr))
+                found.add(email_kind(addr))
     for m in RE_PHONE.findall(text):
         digits = re.sub(r"\D", "", m)
         if 10 <= len(digits) <= 15:
@@ -211,7 +227,7 @@ def url_entities(url):
         return set()
     if h in SOCIAL:
         seg = pr.path.strip("/").split("/")[0].lstrip("@")
-        if seg and seg.lower() not in GENERIC_SEGMENTS:
+        if seg and seg.lower() not in GENERIC_SEGMENTS and not seg.startswith("+"):
             return {("account", f"{SOCIAL[h]}:{seg}")}
         return set()
     if h in SERVICE_HOSTS or any(h.endswith("." + s) for s in SERVICE_HOSTS):
@@ -246,7 +262,7 @@ def extract_entities_data(data, cap=500):
             break
         low = s.lower()
         for m in RE_EMAIL.findall(s):
-            found.add(("email", m.lower().strip(".")))
+            found.add(email_kind(m))
         for m in RE_URL.findall(s):
             found |= url_entities(m.rstrip(".,);]"))
         for m in RE_IP.findall(s):
@@ -425,6 +441,10 @@ class Store:
                            ("ctype", "TEXT DEFAULT 'text/html'"), ("found_on", "INTEGER")):
             if name not in have:
                 self.db.executescript(f"ALTER TABLE sources ADD COLUMN {name} {decl}")
+        # 3.0: «logo@2x.png» и подобные — не email, а файл (UNIQUE не нарушается: тип новый)
+        for ext in sorted(ASSET_EXT):
+            self.db.execute("UPDATE OR IGNORE entities SET type=? WHERE type=? AND lower(value) LIKE ?",
+                            ("file", "email", "%." + ext))
         self.db.commit()
         self.db.seal()   # дальше — только параметризованные запросы (защита от SQL-инъекций)
 
@@ -1663,7 +1683,7 @@ def run_gui():
     canvas = tk.Canvas(f_gr, bg="#fafbfc")
     canvas.pack(fill="both", expand=True)
     colors = {"email": "#e8710a", "phone": "#188038", "domain": "#1a73e8",
-              "ip": "#9334e6", "account": "#d93025"}
+              "ip": "#9334e6", "account": "#d93025", "file": "#5f6368"}
 
     def draw_graph(_=None):
         canvas.delete("all")

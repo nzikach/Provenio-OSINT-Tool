@@ -25,6 +25,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import provenio as P
 import provenio_tools as TL
 import provenio_osint  # noqa: F401  (регистрирует новые инструменты в TL.TOOLS)
+import provenio_people  # noqa: F401  (3.0: email, телефон, ФИО)
 import provenio_plus as X   # 2.1: фишинг, IP-радар, утечки, глобус, сценарии, ИИ-сводка
 import provenio_auth as A   # 2.2: локальная учётная запись
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
@@ -1469,7 +1470,7 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
 .ttop{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .ttop #tsearch{max-width:300px;height:32px}
 .ttop label{font-size:12.5px;color:var(--mu);display:flex;gap:8px;align-items:center;white-space:nowrap;cursor:pointer}
-.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px}
+.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px;align-items:start}
 .tool{display:flex;flex-direction:column;gap:10px;padding:14px;transition:border-color .15s}
 #tgrid .tool{animation:rise .3s var(--ease) both;animation-delay:calc(var(--i)*14ms)}
 .tool:hover{border-color:var(--line2)}
@@ -1794,7 +1795,7 @@ label.f input{height:36px}
   <div class="panel" id="p-ents"><div class="chips" id="chips"></div><div id="ents"></div></div>
   <div class="panel" id="p-graph"><canvas id="cv"></canvas>
    <div class="legend"><span><i class="sq" style="background:#f2f2f2"></i>источник</span><span><i style="background:#e8a07a"></i>email</span><span><i style="background:#7bd88f"></i>телефон</span>
-   <span><i style="background:#8fb8f0"></i>домен</span><span><i style="background:#f0c674"></i>IP</span><span><i style="background:#f08a8a"></i>аккаунт</span>
+   <span><i style="background:#8fb8f0"></i>домен</span><span><i style="background:#f0c674"></i>IP</span><span><i style="background:#f08a8a"></i>аккаунт</span><span><i style="background:#8a8a8a"></i>файл</span>
    <span>клик по узлу — запустить инструмент и добавить находки в кейс</span></div></div>
   <div class="panel" id="p-time"><div class="tl tl2" id="tline"></div></div>
   <div class="panel" id="p-tools">
@@ -1856,7 +1857,7 @@ label.f input{height:36px}
 <script>
 const PLAT="__PLAT__",PAGE_T="__TOKEN__",$=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const TY={email:"#e8a07a",phone:"#7bd88f",domain:"#8fb8f0",ip:"#f0c674",account:"#f08a8a",src:"#f2f2f2"};
+const TY={email:"#e8a07a",phone:"#7bd88f",domain:"#8fb8f0",ip:"#f0c674",account:"#f08a8a",file:"#8a8a8a",src:"#f2f2f2"};
 const IC={file:'<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
  tag:'<path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8.5 8.5-9 9z"/><circle cx="8.5" cy="8.5" r="1.5"/>',
  graph:'<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="9" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.4 6.6l7.2 1.8M6.8 8.4l1.5 7.2M16.3 10.9l-5.4 5.4"/>',
@@ -1881,7 +1882,7 @@ const ico=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${IC[n]||""}
 function icons(root){(root||document).querySelectorAll("svg[data-i]").forEach(v=>{v.setAttribute("viewBox","0 0 24 24");v.setAttribute("aria-hidden","true");v.innerHTML=IC[v.dataset.i]||"";v.removeAttribute("data-i")})}
 icons();
 const CASE_TABS=["src","ents","graph","time","audit"];
-const TL={email:"Email",phone:"Телефон",domain:"Домен",ip:"IP",account:"Аккаунт"};
+const TL={email:"Email",phone:"Телефон",domain:"Домен",ip:"IP",account:"Аккаунт",file:"Файл"};
 let T=PAGE_T,ME=null,STARTED=false;
 let cases=[],cur=null,st=null,tab="src",ef="all",eq="";
 const host=u=>{try{return new URL(u).hostname.replace(/^www\./,"")}catch(e){return u}};
@@ -2069,8 +2070,8 @@ let GRAF=0;function tick(){if(tab!=="graph"||!W||document.hidden||modalOpen()){G
 const PIVOTS={
  domain:["site_recon","dns","whois","subdomains","harvester","lookalikes","phishing","tracking","domain_history","reputation","leaks","email_sec","wayback_urls","secrets"],
  ip:["ip_radar","ip_info","internetdb","asn","reputation","reverse_dns","reverse_ip"],
- email:["email","leaks","reputation"],
- phone:["phone"],
+ email:["email_profile","email_gravatar","email_pgp","email_github","email_to_username","email_provider","email_disposable","leaks","email_dorks","reputation"],
+ phone:["phone_profile","phone_messengers","phone_dorks","phone_spam","phone_formats","phone_time"],
  account:["username","github","telegram"]};
 function pivotMenu(n,x,y){
  if(n.t==="src"){const s=st.sources.find(s=>"s"+s.id===n.id);if(s&&s.snapshot)window.open("/snapshot/"+encodeURIComponent(s.snapshot)+"?t="+T,"_blank");return}
@@ -2192,8 +2193,42 @@ const TOOLS=[
  {id:"reverse_ip",cat:"Сеть и домены",tn:"Reverse IP (соседи)",td:"Другие домены на том же IP (лимит в сутки)",ph:"8.8.8.8"},
  {id:"wayback",cat:"Сеть и домены",tn:"Wayback Machine",td:"Ближайший архивный снимок страницы",ph:"https://example.com"},
  {id:"username",cat:"OSINT: люди",tn:"Поиск по нику",td:"Публичные профили на ~460 сайтах (база Sherlock Project), параллельно",ph:"username"},
- {id:"email",cat:"OSINT: люди",tn:"Разбор email",td:"Синтаксис, MX-домен, наличие Gravatar",ph:"user@example.com"},
- {id:"phone",cat:"OSINT: люди",tn:"Разбор телефона",td:"Страна по коду, формат E.164, валидация",ph:"+7 912 345-67-89"},
+ {id:"email",cat:"OSINT: email",tn:"Разбор email",td:"Синтаксис, MX-домен, наличие Gravatar",ph:"user@example.com"},
+ {id:"phone",cat:"OSINT: телефон",tn:"Разбор телефона",td:"Страна по коду, формат E.164, валидация",ph:"+7 912 345-67-89"},
+ {id:"email_profile",cat:"OSINT: email",tn:"Профиль email",td:"Всё сразу: провайдер, тип домена, MX, SPF и DMARC, Gravatar, возраст домена, подсказки из имени ящика",ph:"user@example.com"},
+ {id:"email_normalize",cat:"OSINT: email",tn:"Канонический адрес",td:"Правила Gmail, Яндекса и других: точки, метки «+», домены-синонимы. Все записи одного ящика",ph:"ivan.petrov+shop@gmail.com"},
+ {id:"email_provider",cat:"OSINT: email",tn:"Почтовый провайдер",td:"Кто принимает почту домена (Google, Microsoft, Яндекс…), фильтры, сервисы рассылок по SPF",ph:"user@company.com или company.com"},
+ {id:"email_disposable",cat:"OSINT: email",tn:"Одноразовая почта",td:"Временный ящик, алиас-сервис или обычный адрес: список доменов, MX и возраст домена",ph:"user@domain"},
+ {id:"email_local",cat:"OSINT: email",tn:"Имя ящика",td:"Личный или ролевой адрес, имя и фамилия, год в адресе, варианты ников",ph:"ivan.petrov90@mail.ru"},
+ {id:"email_gravatar",cat:"OSINT: email",tn:"Gravatar",td:"Аватар, публичный профиль, имя, привязанные аккаунты и ссылки",ph:"user@example.com"},
+ {id:"email_libravatar",cat:"OSINT: email",tn:"Libravatar",td:"Открытая замена Gravatar: ей пользуются разработчики свободного ПО",ph:"user@example.com"},
+ {id:"email_pgp",cat:"OSINT: email",tn:"PGP-ключи",td:"Ключи на keyserver.ubuntu.com и keys.openpgp.org: настоящее имя и другие адреса владельца",ph:"user@example.com"},
+ {id:"email_github",cat:"OSINT: email",tn:"GitHub по email",td:"Коммиты с этим адресом: аккаунты, имена авторов, репозитории",ph:"user@example.com"},
+ {id:"email_fediverse",cat:"OSINT: email",tn:"Fediverse",td:"Аккаунт Mastodon, Misskey или Pleroma, если адрес вида ник@сервер",ph:"user@mastodon.social"},
+ {id:"email_domain",cat:"OSINT: email",tn:"Домен почты",td:"Возраст и срок регистрации, статус, сайт, IP, почтовый провайдер",ph:"user@company.com или company.com"},
+ {id:"email_dnsbl",cat:"OSINT: email",tn:"Чёрные списки домена",td:"Spamhaus DBL, SURBL, URIBL: замечен ли домен в спаме и фишинге",ph:"domain.com"},
+ {id:"email_infra",cat:"OSINT: email",tn:"Почтовая инфраструктура",td:"BIMI (логотип), MTA-STS, TLS-RPT и найденные селекторы DKIM",ph:"company.com"},
+ {id:"email_hashes",cat:"OSINT: email",tn:"Хэши email",td:"MD5, SHA-1, SHA-256 адреса и канонического адреса для поиска в базах",ph:"user@example.com"},
+ {id:"email_permute",cat:"OSINT: email",tn:"Подбор email по имени",td:"Варианты адреса по имени, фамилии и домену. Отмечаются адреса с Gravatar",ph:"Иван Петров company.com"},
+ {id:"email_dorks",cat:"OSINT: email",tn:"Поиск email в интернете",td:"Готовые запросы для Google, Яндекса, Bing и DuckDuckGo: пасты, код, документы, соцсети",ph:"user@example.com"},
+ {id:"email_to_username",cat:"OSINT: email",tn:"Ник из email",td:"Выделяет ник из адреса и ищет его на ~45 популярных сайтах",ph:"ivan.petrov@mail.ru"},
+ {id:"phone_profile",cat:"OSINT: телефон",tn:"Профиль номера",td:"Страна, тип, оператор, регион, местное время, проверка длины, форматы",ph:"+7 999 123-45-67"},
+ {id:"phone_formats",cat:"OSINT: телефон",tn:"Форматы записи",td:"Все варианты записи номера для поиска: +7, 8, скобки, дефисы, пробелы",ph:"+7 999 123-45-67"},
+ {id:"phone_ru",cat:"OSINT: телефон",tn:"Оператор и регион: Россия",td:"По реестру нумерации Минцифры, если он доступен из вашей сети, иначе по коду DEF",ph:"+7 916 123-45-67"},
+ {id:"phone_cis",cat:"OSINT: телефон",tn:"Оператор: СНГ",td:"Казахстан, Узбекистан, Кыргызстан, Беларусь, Украина, Азербайджан",ph:"+7 701 123 45 67"},
+ {id:"phone_nanp",cat:"OSINT: телефон",tn:"США и Канада",td:"Штат или провинция и города по коду региона, местное время",ph:"+1 212 555 0100"},
+ {id:"phone_type",cat:"OSINT: телефон",tn:"Платный или бесплатный",td:"Мобильный, стационарный, 8-800, платный 8-809 и 900: опасно ли перезванивать",ph:"8 809 505-00-00"},
+ {id:"phone_time",cat:"OSINT: телефон",tn:"Местное время абонента",td:"Который час у абонента и стоит ли звонить сейчас",ph:"+7 914 123-45-67"},
+ {id:"phone_messengers",cat:"OSINT: телефон",tn:"Мессенджеры",td:"Ссылки на чат в WhatsApp, Telegram, Viber, Signal. Provenio никому не пишет",ph:"+7 999 123-45-67"},
+ {id:"phone_dorks",cat:"OSINT: телефон",tn:"Поиск номера в интернете",td:"Запросы по всем форматам: соцсети, объявления, документы, справочники",ph:"+7 999 123-45-67"},
+ {id:"phone_spam",cat:"OSINT: телефон",tn:"Кто звонил",td:"Отзывы о номере на сайтах «кто звонил»: колл-центры, коллекторы, мошенники",ph:"+7 999 123-45-67"},
+ {id:"phone_extract",cat:"OSINT: телефон",tn:"Номера из текста",td:"Находит все номера в тексте и разбирает каждый: страна, тип, оператор",ph:"вставьте текст",area:1},
+ {id:"phone_bulk",cat:"OSINT: телефон",tn:"Список номеров",td:"Приводит к формату E.164, убирает дубликаты, считает по странам",ph:"номера по одному в строке",area:1},
+ {id:"imei",cat:"OSINT: телефон",tn:"IMEI",td:"Проверка контрольной цифры, TAC (модель) и серийный номер. IMEI показывает *#06#",ph:"35 123456 789012 3"},
+ {id:"name_translit",cat:"OSINT: люди",tn:"Транслитерация ФИО",td:"Как имя пишут в загранпаспорте, по ГОСТ и BGN, и обратно с латиницы",ph:"Пётр Щукин"},
+ {id:"name_variants",cat:"OSINT: люди",tn:"Варианты имени",td:"Уменьшительные и международные формы, инициалы, фамилия в другом роде, запросы",ph:"Александр Петров"},
+ {id:"username_gen",cat:"OSINT: люди",tn:"Ники по имени",td:"Варианты ников по имени, фамилии и году. Первый сразу проверяется на популярных сайтах",ph:"Иван Петров 1990"},
+ {id:"inn",cat:"OSINT: люди",tn:"ИНН, ИИН и БИН",td:"Проверка контрольной суммы ИНН РФ и ИИН/БИН Казахстана, дата рождения из ИИН",ph:"7707083893"},
  {id:"pwned",cat:"Информационная безопасность",tn:"Пароль в утечках",td:"k-anonymity HIBP — сам пароль не передаётся",ph:"пароль для проверки",pw:1},
  {id:"strength",cat:"Информационная безопасность",tn:"Стойкость пароля",td:"Энтропия и оценка времени подбора (локально)",ph:"пароль для оценки",pw:1},
  {id:"hash",cat:"Утилиты",tn:"Хэши строки",td:"MD5, SHA-1, SHA-256, SHA-512",ph:"текст"},
