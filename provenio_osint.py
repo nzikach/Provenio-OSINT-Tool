@@ -739,12 +739,17 @@ def file_meta(p):
             i = data.find(b"Exif\0\0")
             if i > 0:
                 meta = parse_tiff(data[i + 6:])
+        else:
+            import provenio_preserve as PR
+            if PR.is_video(data):
+                kind = "Видео MP4 / MOV"
+                meta = PR.mp4_meta(data)
     except Exception as e:
         meta["_parse_error"] = f"{type(e).__name__}: {e}"
     gps = _gps(meta)
     meta = {k: (v if not isinstance(v, (bytes, bytearray)) else v.hex()) for k, v in meta.items()}
     sensitive = [k for k in meta if re.search(r"GPS|Owner|Serial|Artist|Author|creator|lastModifiedBy|"
-                                              r"Company|HostComputer|initial-creator", k, re.I)]
+                                              r"Company|HostComputer|initial-creator|Location|Model|Make", k, re.I)]
     return {"name": name, "type": kind, "size": len(data),
             "md5": hashlib.md5(data).hexdigest(), "sha1": hashlib.sha1(data).hexdigest(),
             "sha256": hashlib.sha256(data).hexdigest(),

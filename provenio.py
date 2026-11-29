@@ -1102,6 +1102,10 @@ class Store:
             elif changed:
                 self.db.execute("UPDATE monitors SET changes=changes+1 WHERE source_id=?", (root["id"],))
                 self.notify(root["case_id"], f"Изменилась страница: {root['url']} (версия #{new_sid})")
+            elif re.search(r"HTTP Error (404|410|451)", status):
+                self.notify(root["case_id"], f"Источник исчез: {root['url']} ({status.split(':')[-1].strip()}). "
+                                             f"Последняя копия #{last['id']} от {last.get('fetched') or '—'} сохранена в кейсе")
+                self.audit("source_vanished", f"id={root['id']} {root['url']} {status}")
             else:
                 self.notify(root["case_id"], f"Не удалось проверить {root['url']}: {status}")
             self.db.execute("UPDATE monitors SET last_check=?, next_ts=? WHERE source_id=?",

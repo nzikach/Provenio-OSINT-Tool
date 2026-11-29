@@ -85,6 +85,13 @@ def capture_page(url, screenshot=True, pdf=False, timeout=45, width=1366, height
     proxy = (T.SETTINGS.get("proxy") or "").strip()
     if proxy:
         base.append(f"--proxy-server={proxy}")
+    if screenshot:
+        # 3.5: вся страница с прокруткой через DevTools; если не вышло — старый способ (первый экран)
+        try:
+            import provenio_preserve as PR
+            return PR.capture_full(url, exe, pdf=pdf, width=width, timeout=timeout, proxy=proxy)
+        except Exception:
+            pass
     out = []
     flags = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW
     try:

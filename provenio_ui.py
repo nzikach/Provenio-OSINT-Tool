@@ -33,6 +33,7 @@ import provenio_auth as A   # 2.2: локальная учётная запис�
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_lan as LANM  # 2.6: интерфейс на телефоне через домашнюю сеть
+import provenio_preserve as PR  # 3.5: живы ли источники, внешние архивы, WARC, видео, вся страница
 import provenio_unique as UQ  # 2.5: якоря OpenTimestamps, свидетель, атрибуция, геопазл, самоаудит, ритм жизни
 import hashlib
 
@@ -102,7 +103,8 @@ def state(cid):
         d["versions"] = children.get(s["id"], 0)
         if s["id"] in copies:
             d["copy_of"], d["copy_sim"] = copies[s["id"]]
-        d["att"] = [{"kind": a["kind"], "file": a["file"], "sha256": a["sha256"], "size": a["size"]}
+        d["att"] = [{"kind": a["kind"], "file": a["file"], "sha256": a["sha256"], "size": a["size"],
+                     "note": a.get("note") or ""}
                     for a in atts.get(s["id"], [])]
         out_src.append(d)
     return {
@@ -744,6 +746,13 @@ def api(path, q, body):
         if not qq:
             raise ValueError("Введите значение для сценария")
         return start_custom("playbook", qq, lambda job: run_playbook(cid, pid, qq, job), saveable=False)
+    if path == "alive":
+        cid = int(body["case"])
+        return start_custom("alive", case_by_id(cid)["name"], lambda job: PR.alive_case(S, cid, job), saveable=False)
+    if path == "save_video":
+        sid = int(body["id"])
+        src = S.source(sid)
+        return start_custom("video", src["url"], lambda job: PR.save_video(S, sid, job), saveable=False)
     if path == "capture":
         sid = int(body["id"])
         src = S.source(sid)
@@ -961,6 +970,8 @@ def download(kind, cid):
     if kind == "csv":
         S.audit("case_exported", f"{c['name']} csv")
         return P.entities_csv(S, c).encode("utf-8"), "text/csv; charset=utf-8", f"provenio_{safe}_entities.csv"
+    if kind == "warc":
+        return PR.build_warc(S, c, P.APP_VERSION), "application/warc", f"provenio_{safe}.warc.gz"
     if kind in ("gexf", "graphml", "edges"):
         S.audit("graph_exported", f"{c['name']} {kind}")
         if kind == "gexf":
@@ -2060,7 +2071,7 @@ $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPro
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
-  ["Матрица гипотез",openAch],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
+  ["Матрица гипотез",openAch],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -2124,7 +2135,7 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
    <dt>Ответ</dt><dd class="${ok?(stCls(s)==="w"?"wn":""):"bd"}">${esc(s.status)}</dd><dt>Размер</dt><dd>${(s.size/1024).toFixed(1)} KB</dd>
    <dt>SHA-256</dt><dd class="mono sha" data-c="${esc(s.sha256)}" title="Скопировать">${esc(s.sha256||"нет снимка")}</dd>
    ${s.versions?`<dt>Версии</dt><dd>${s.versions}</dd>`:""}
-   ${(s.att||[]).filter(a=>a.kind!=="screenshot").map(a=>`<dt>${a.kind==="witness"?"Свидетель":"PDF"}</dt><dd>${esc(a.note||a.kind)}</dd>`).join("")}
+   ${(s.att||[]).filter(a=>a.kind!=="screenshot").map(a=>`<dt>${ATL[a.kind]||a.kind}</dt><dd>${esc(a.note||a.kind)}</dd>`).join("")}
   </dl></div>
   ${ents.length?`<div class="dsec"><div class="cap" style="padding:0 0 6px">Найдено в источнике</div>${ents.map(e=>`<span class="tagx" title="${esc(e.value)}"><em>${esc(TL[e.type]||e.type)}</em>${esc(e.value)}</span>`).join("")}</div>`:""}
   ${s.copy_of?`<div class="dsec"><div class="flag warn">Текст почти совпадает с источником #${s.copy_of} (сходство ${s.copy_sim}%). Для достоверности они считаются одним источником.</div></div>`:""}
@@ -2134,8 +2145,10 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
    <input class="note" data-id="${s.id}" placeholder="Заметка к источнику" value="${esc(s.note)}" aria-label="Заметка"></div>
   <div class="dact">
   ${s.snapshot?`<a class="ghost" target="_blank" href="/snapshot/${encodeURIComponent(s.snapshot)}?t=${T}">${tool?"JSON":"Снимок"}</a>`:""}
-  ${(s.att||[]).map(a=>`<a class="ghost" target="_blank" title="SHA-256 ${esc(a.sha256)}" href="/snapshot/${encodeURIComponent(a.file)}?t=${T}">${a.kind==="screenshot"?"Скриншот":a.kind==="witness"?"Свидетель":"PDF"}</a>`).join("")}
-  ${!tool&&ok&&!(s.att||[]).length?`<button class="ghost cap" data-id="${s.id}">Снять экран</button>`:""}
+  ${(s.att||[]).map(a=>`<a class="ghost" target="_blank" title="SHA-256 ${esc(a.sha256)}" href="/snapshot/${encodeURIComponent(a.file)}?t=${T}">${ATL[a.kind]||a.kind}</a>`).join("")}
+  ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="screenshot")?`<button class="ghost cap" data-id="${s.id}">Снять экран</button>`:""}
+  ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="video")?`<button class="ghost vid" data-id="${s.id}" title="Скачать видео со страницы и сохранить как доказательство">Сохранить видео</button>`:""}
+  ${!tool?`<button class="ghost xarc" data-id="${s.id}" title="Internet Archive и archive.today">Внешние архивы</button>`:""}
   ${!tool&&ok?`<button class="ghost exp" data-id="${s.id}">Обойти ссылки</button>`:""}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="witness")?`<button class="ghost wit" data-id="${s.id}" title="Internet Archive сохранит страницу сейчас, Provenio сравнит его копию со своей">Свидетель</button>`:""}
   ${!tool&&!s.parent_id?`<button class="ghost mon ${s.monitor?"on":""}" data-id="${s.id}">${s.monitor?"Слежу":"Следить"}</button>`:""}
@@ -2157,6 +2170,11 @@ $("#p-src").onclick=async e=>{
  if(b.classList.contains("cap")){b.classList.add("loading");try{const r=await api("capture",{id:b.dataset.id});const f=await waitJob(r.id);
   toast(f.state==="done"&&f.result.added?"Скриншот сохранён как доказательство":"Не удалось снять экран: "+(f.error||"браузер не ответил"),f.state==="done"&&f.result.added?"ok":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("exp")){openExpand(+b.dataset.id);return}
+ if(b.classList.contains("vid")){b.classList.add("loading");try{const r=await api("save_video",{id:b.dataset.id});const f=await waitJob(r.id);
+  const ok_=f.state==="done"&&f.result["Сохранено"].length;modal(ok_?"Видео сохранено":"Видео не сохранено",fmtAny(f.result||{"Ошибка":f.error}))}catch(x){toast(x.message,"bad")}refresh();return}
+ if(b.classList.contains("xarc")){const s=st.sources.find(x=>x.id===+b.dataset.id);b.classList.add("loading");
+  try{const r=await api("job",{name:"ext_archives",q:s.final_url||s.url,case:cur.id,autosave:1});const f=await waitJob(r.id);
+   modal("Внешние архивы",f.state==="done"?fmtAny(f.result):`<div class="flag bad">${esc(f.error||"ошибка")}</div>`)}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("mon")){const id=b.dataset.id;const r=b.getBoundingClientRect();
   showMenu(r.left,r.bottom+4,[["Следить за изменениями страницы",null],...[[15,"каждые 15 минут"],[60,"каждый час"],[360,"каждые 6 часов"],[1440,"раз в сутки"]].map(([m,l])=>[l,async()=>{await api("monitor",{id,interval:m});toast("Мониторинг включён: "+l,"ok");refresh()}]),
    ["Выключить мониторинг",async()=>{await api("monitor",{id,interval:0});toast("Мониторинг выключен","ok");refresh()}],
@@ -2445,11 +2463,12 @@ const TOOLS=[
  {id:"internetdb",cat:"Информационная безопасность",tn:"Порты и CVE без сканирования",td:"Открытые порты, уязвимости и ПО по базе Shodan InternetDB (бесплатно, Provenio сам не сканирует)",ph:"1.1.1.1 или домен"},
  {id:"cve",cat:"Информационная безопасность",tn:"CVE: уязвимости",td:"По номеру или по «продукт версия»: CVSS, эксплуатируется ли (CISA KEV), вероятность атаки (EPSS)",ph:"CVE-2021-44228 или nginx 1.18.0"},
  {id:"ioc",cat:"Информационная безопасность",tn:"Извлечь IOC из текста",td:"URL, IP, домены, хэши, CVE, BTC/ETH, техники ATT&CK; понимает hxxp и [.]",ph:"вставьте отчёт/лог",ioc:1,area:1},
- {id:"file_meta",cat:"Файлы и медиа",tn:"Метаданные файла (как ExifTool)",td:"EXIF и GPS фото, автор/программа PDF и Office. Файл с компьютера или URL",ph:"URL файла (или выберите файл)",file:1,wide:1},
+ {id:"file_meta",cat:"Файлы и медиа",tn:"Метаданные файла (как ExifTool)",td:"EXIF и GPS фото, дата съёмки и координаты видео MP4/MOV, автор/программа PDF и Office. Файл с компьютера или URL",ph:"URL файла (или выберите файл)",file:1,wide:1},
  {id:"reverse_image",cat:"Файлы и медиа",tn:"Обратный поиск фото",td:"Ссылки поиска картинки в Google Lens, Яндексе, Bing и TinEye",ph:"https://…/photo.jpg"},
  {id:"evidence_verify",cat:"Файлы и медиа",tn:"Проверка пакета доказательств",td:"Выберите ZIP, выгруженный из Provenio: хэши файлов и цепочка аудита будут пересчитаны",ph:"выберите ZIP-файл →",file:1,fileOnly:1,accept:".zip"},
  {id:"github",cat:"OSINT: люди",tn:"GitHub-разведка",td:"Профиль, организации, языки, email из публичных коммитов, SSH-ключи",ph:"username"},
  {id:"telegram",cat:"OSINT: люди",tn:"Telegram-канал",td:"Публичный канал: описание, подписчики, последние посты, упоминания и ссылки",ph:"@channel или t.me/channel"},
+ {id:"telegram_archive",cat:"OSINT: люди",tn:"Архив Telegram-канала",td:"Все посты публичного канала с начала: даты, просмотры, пересылки, правки, медиа. Через пробел — сколько страниц (по 20 постов)",ph:"@channel 30"},
  {id:"crypto",cat:"OSINT: люди",tn:"Крипто-адрес",td:"Баланс и транзакции Bitcoin / Ethereum по публичным обозревателям",ph:"bc1… или 0x…"},
  {id:"mac",cat:"Утилиты",tn:"Производитель по MAC",td:"OUI-производитель, признак случайного (приватного) MAC",ph:"00:1A:2B:3C:4D:5E"},
  {id:"site_recon",cat:"Разведка сайта",tn:"Полная разведка сайта",td:"Технологии, мета, OpenGraph, ссылки, контакты, формы — одним запросом",ph:"example.com",wide:1},
@@ -2469,6 +2488,7 @@ const TOOLS=[
  {id:"ip_info",cat:"Сеть и домены",tn:"Гео и ASN по IP",td:"Страна, город, провайдер, автономная система",ph:"1.1.1.1"},
  {id:"reverse_ip",cat:"Сеть и домены",tn:"Reverse IP (соседи)",td:"Другие домены на том же IP (лимит в сутки)",ph:"8.8.8.8"},
  {id:"wayback",cat:"Сеть и домены",tn:"Wayback Machine",td:"Ближайший архивный снимок страницы",ph:"https://example.com"},
+ {id:"ext_archives",cat:"Сеть и домены",tn:"Внешние архивы",td:"Сохранить страницу в Internet Archive и найти готовые копии в archive.today. Две независимые копии — сильный довод",ph:"https://example.com/page"},
  {id:"username",cat:"OSINT: люди",tn:"Поиск по нику",td:"Публичные профили на ~460 сайтах (база Sherlock Project), параллельно",ph:"username"},
  {id:"email",cat:"OSINT: email",tn:"Разбор email",td:"Синтаксис, MX-домен, наличие Gravatar",ph:"user@example.com"},
  {id:"phone",cat:"OSINT: телефон",tn:"Разбор телефона",td:"Страна по коду, формат E.164, валидация",ph:"+7 912 345-67-89"},
@@ -2877,7 +2897,7 @@ $("#ver").onclick=async()=>{if(!cur)return;await refresh();const i=st.integrity;
 function dl(kind){if(!cur)return;const a=document.createElement("a");a.href=`/download/${kind}?case=${cur.id}&t=${T}`;
  if(kind==="report")a.target="_blank";else a.download="";document.body.append(a);a.click();a.remove();setTimeout(refresh,800)}
 $("#rep").onclick=e=>{e.stopPropagation();if(!cur)return toast("Сначала выберите кейс","bad");const r=e.currentTarget.getBoundingClientRect();
- showMenu(Math.max(8,r.right-300),r.bottom+6,[["Экспорт кейса",null],["Отчёт HTML (откроется в браузере)",()=>dl("report")],["Пакет доказательств ZIP",()=>dl("evidence")],["Проверяемый отчёт HTML (сам себя проверяет)",()=>dl("verify")],["Якоря в блокчейне…",openAnchors],
+ showMenu(Math.max(8,r.right-300),r.bottom+6,[["Экспорт кейса",null],["Отчёт HTML (откроется в браузере)",()=>dl("report")],["Пакет доказательств ZIP",()=>dl("evidence")],["Веб-архив WARC (ReplayWeb.page, pywb)",()=>dl("warc")],["Проверяемый отчёт HTML (сам себя проверяет)",()=>dl("verify")],["Якоря в блокчейне…",openAnchors],
   ["Весь кейс JSON",()=>dl("json")],["Сущности CSV (Excel)",()=>dl("csv")],["Граф связей",null],
   ["GEXF — для Gephi",()=>dl("gexf")],["GraphML — yEd, Gephi, Cytoscape",()=>dl("graphml")],["Таблица связей CSV — Maltego",()=>dl("edges")],
   ["Картинка графа PNG",exportPng]])};
@@ -3043,6 +3063,19 @@ async function openContradictions(){if(!cur)return toast("Сначала выб�
   :'<div class="empty" style="padding:30px"><b>Противоречий не найдено</b>Чтобы проверка работала, сохраните в кейс WHOIS, RDAP или «Хронологию домена» и профили аккаунтов.</div>'}`);
  b.onclick=e=>{const s_=e.target.closest("[data-cs]");if(s_){closeModal();SEL=+s_.dataset.cs;setTab("src");return}
   const c=e.target.closest("[data-cc]");if(c){const x=r[+c.dataset.cc];closeModal();chainFrom({kind:"conclusion",title:x["Что не сходится"].slice(0,290),note:x["Пояснение"]})}}}
+
+/* =================== 3.5: СОХРАНЕНИЕ ДОКАЗАТЕЛЬСТВ =================== */
+const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео"};
+async function openAlive(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Живы ли источники",`<div class="hint">Provenio заново открывает каждую сохранённую страницу и сравнивает с копией в кейсе. Исчезнувшие страницы — повод сослаться на копию и внешние архивы.</div><div id="alv" class="pmsg">Проверяю…</div>`);
+ let r;try{const j=await api("alive",{case:cur.id});const f=await waitJob(j.id,s_=>{const m=$("#alv");if(m)m.textContent=s_.msg||"Проверяю…"});
+  if(f.state!=="done")throw new Error(f.error||"ошибка");r=f.result}catch(x){const m=$("#alv");if(m)m.textContent=x.message;return}
+ const gone=r.filter(x=>/удалена/.test(x["Состояние"])).length,odd=r.filter(x=>x["Состояние"]!=="жива"&&!/удалена/.test(x["Состояние"])).length;
+ const m=$("#alv");if(!m)return;
+ m.outerHTML=`<div class="row" style="gap:16px;margin:8px 0"><span><b>${r.length-gone-odd}</b> живы</span><span><b>${gone}</b> исчезли</span><span><b>${odd}</b> недоступны или переехали</span></div>
+  <table class="t"><tr><th>#</th><th>Адрес</th><th>Состояние</th><th>Заголовок сейчас</th></tr>${r.map(x=>`<tr><td><button class="ghost" data-cs="${x["Источник"]}">#${x["Источник"]}</button></td>
+  <td class="mono" style="word-break:break-all">${esc(x["Адрес"])}</td><td class="${/удалена/.test(x["Состояние"])?"bd":x["Состояние"]==="жива"?"":"wn"}">${esc(x["Состояние"])}${x["Код"]?" · "+x["Код"]:""}</td><td>${esc(x["Заголовок сейчас"]||"—")}</td></tr>`).join("")}</table>`;
+ b.onclick=e=>{const s_=e.target.closest("[data-cs]");if(s_){closeModal();SEL=+s_.dataset.cs;setTab("src")}}}
 
 /* =================== 3.5: МЕТКИ, СЛИЯНИЕ, «ЧТО ПРОВЕРИТЬ ДАЛЬШЕ» =================== */
 const MKL={reviewed:"Проверено",important:"Важно",discarded:"Отброшено"};

@@ -1160,5 +1160,92 @@ class ReconTests(unittest.TestCase):
         self.assertEqual(self.R.snowflake("1590000000000000000")["Если это X / Twitter"], "2022-11-08 15:15:15 UTC")
 
 
+class PreserveTests(unittest.TestCase):
+    """3.5 (B): MP4/MOV, WARC, видео на странице, архив Telegram, живы ли источники."""
+
+    @staticmethod
+    def _atom(t, payload):
+        return struct.pack(">I", 8 + len(payload)) + t + payload
+
+    def _mp4(self):
+        A = self._atom
+        mvhd = A(b"mvhd", b"\0\0\0\0" + struct.pack(">IIII", 3786912000, 3786912060, 1000, 12500) + b"\0" * 80)
+        tkhd = A(b"tkhd", b"\0\0\0\0" + b"\0" * 72 + struct.pack(">II", 1920 << 16, 1080 << 16))
+        xyz = A(b"\xa9xyz", struct.pack(">HH", 18, 0x15c7) + b"+55.7558+037.6173/")
+        keys = A(b"keys", b"\0\0\0\0" + struct.pack(">I", 2) + A(b"mdta", b"com.apple.quicktime.make") +
+                 A(b"mdta", b"com.apple.quicktime.model"))
+        ilst = A(b"ilst", A(struct.pack(">I", 1), A(b"data", struct.pack(">II", 1, 0) + b"Apple")) +
+                 A(struct.pack(">I", 2), A(b"data", struct.pack(">II", 1, 0) + b"iPhone 15 Pro")))
+        meta = A(b"meta", A(b"hdlr", b"\0" * 8 + b"mdta" + b"\0" * 12) + keys + ilst)
+        moov = A(b"moov", mvhd + A(b"trak", tkhd) + A(b"udta", xyz) + meta)
+        return A(b"ftyp", b"qt  \0\0\0\0qt  ") + A(b"mdat", b"\0" * 64) + moov
+
+    def test_mp4_meta(self):
+        import provenio_preserve as PR
+        data = self._mp4()
+        self.assertTrue(PR.is_video(data))
+        m = PR.mp4_meta(data)
+        self.assertEqual(m["CreationTime"], "2024-01-01 00:00:00 UTC")
+        self.assertEqual(m["Duration"], 12.5)
+        self.assertEqual((m["ImageWidth"], m["ImageHeight"]), (1920, 1080))
+        self.assertEqual((m["Make"], m["Model"]), ("Apple", "iPhone 15 Pro"))
+        fm = O.file_meta({"file": base64.b64encode(data).decode(), "filename": "v.mov"})
+        self.assertEqual(fm["type"], "Видео MP4 / MOV")
+        self.assertEqual((fm["gps"]["lat"], fm["gps"]["lon"]), (55.7558, 37.6173))
+
+    def test_find_videos(self):
+        import provenio_preserve as PR
+        page = ('<meta property="og:video" content="/v/clip.mp4"><video src="https://cdn.example/a.webm"></video>'
+                '<script>{"contentUrl":"https:\\/\\/x.example\\/live.m3u8"}</script>')
+        files, streams = PR.find_videos(page, "https://site.example/post/1")
+        self.assertEqual(files, ["https://site.example/v/clip.mp4", "https://cdn.example/a.webm"])
+        self.assertEqual(streams, ["https://x.example/live.m3u8"])
+
+    def test_warc_export(self):
+        import gzip as _gz
+        import provenio_preserve as PR
+        s = new_store()
+        c = s.add_case("Архив")
+        dg, fn = s._save_snapshot(b"<html>hello</html>", "html")
+        s.db.execute("INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,kind,ctype) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (c, "https://a.example/", "https://a.example/", "2026-01-11 10:00:00 UTC",
+                                                     "OK 200", "A", dg, 18, fn, "web", "text/html"))
+        s.db.commit()
+        raw = _gz.decompress(PR.build_warc(s, s.case(c), "3.5.0"))   # склеенные gzip-члены читаются подряд
+        self.assertEqual(raw.count(b"WARC/1.1\r\n"), 3)
+        self.assertIn(b"WARC-Target-URI: https://a.example/", raw)
+        self.assertIn(b"WARC-Date: 2026-01-11T10:00:00Z", raw)
+        self.assertIn(b"Content-Length: 18\r\n\r\n<html>hello</html>", raw)
+
+    def test_telegram_posts_parser(self):
+        import provenio_preserve as PR
+        html_ = ('<div class="tgme_widget_message_wrap"><div data-post="chan/12">'
+                 '<div class="tgme_widget_message_forwarded_from_name">Источник</div>'
+                 '<div class="tgme_widget_message_text js-message_text">Привет<br>мир https://x.example</div>'
+                 '<span class="tgme_widget_message_views">1.2K</span><time datetime="2026-01-02T03:04:05+00:00"></time></div>')
+        p = PR._tg_posts(html_)[0]
+        self.assertEqual((p["id"], p["num"], p["views"], p["forwarded_from"]), ("chan/12", 12, "1.2K", "Источник"))
+        self.assertEqual(p["text"], "Привет\nмир https://x.example")
+
+    def test_alive_verdicts(self):
+        import urllib.error
+        import provenio_preserve as PR
+        old = T._get
+
+        def fake(url, **kw):
+            if "gone" in url:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+            if "soft" in url:
+                return 200, {}, url, b"<title>Page not found</title>"
+            return 200, {}, url, b"<title>Ok</title>"
+        T._get = fake
+        try:
+            self.assertEqual(PR.check_alive("https://gone.example/a")["verdict"], "удалена")
+            self.assertEqual(PR.check_alive("https://soft.example/a")["verdict"], "похоже, удалена")
+            self.assertEqual(PR.check_alive("https://ok.example/a")["verdict"], "жива")
+        finally:
+            T._get = old
+
+
 if __name__ == "__main__":
     unittest.main()
