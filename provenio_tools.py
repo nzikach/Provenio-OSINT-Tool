@@ -18,6 +18,8 @@ Provenio Tools — набор пассивных OSINT / ИБ / аналитич
 """
 import base64
 import binascii
+import http.client
+import struct
 import hashlib
 import html
 import ipaddress
@@ -44,16 +46,118 @@ TIMEOUT = 15
 SETTINGS = {"proxy": "", "timeout": 15, "keys": {}}
 
 
+# ----------------------------------------------------------------- SOCKS5 (Tor) без внешних библиотек
+def _recvn(s, n):
+    b = b""
+    while len(b) < n:
+        ch = s.recv(n - len(b))
+        if not ch:
+            raise OSError("SOCKS-прокси закрыл соединение")
+        b += ch
+    return b
+
+
+_SOCKS_ERR = {1: "общая ошибка", 2: "запрещено правилами", 3: "сеть недоступна", 4: "узел недоступен",
+              5: "соединение отклонено", 6: "истекло время", 7: "команда не поддерживается", 8: "тип адреса не поддерживается"}
+
+
+def socks5_connect(proxy, host, port, timeout=None):
+    """Соединение через SOCKS5. socks5h:// — имена разрешает прокси (нет утечки DNS), socks5:// — локально."""
+    u = urllib.parse.urlparse(proxy)
+    s = socket.create_connection((u.hostname, u.port or 1080), timeout or TIMEOUT)
+    try:
+        auth = bool(u.username)
+        s.sendall(b"\x05\x02\x00\x02" if auth else b"\x05\x01\x00")
+        ver, m = _recvn(s, 2)
+        if m == 2:
+            user, pw = urllib.parse.unquote(u.username or "").encode(), urllib.parse.unquote(u.password or "").encode()
+            s.sendall(b"\x01" + bytes([len(user)]) + user + bytes([len(pw)]) + pw)
+            if _recvn(s, 2)[1] != 0:
+                raise OSError("SOCKS-прокси не принял логин и пароль")
+        elif m != 0:
+            raise OSError("SOCKS-прокси требует неподдерживаемый способ входа")
+        if u.scheme == "socks5h":
+            h = host.encode("idna")
+            addr = b"\x03" + bytes([len(h)]) + h
+        else:
+            try:
+                addr = b"\x01" + socket.inet_aton(socket.gethostbyname(host))
+            except OSError:
+                raise OSError(f"Не удалось найти адрес {host}")
+        s.sendall(b"\x05\x01\x00" + addr + struct.pack(">H", int(port)))
+        rep = _recvn(s, 4)
+        if rep[1] != 0:
+            raise OSError("SOCKS: " + _SOCKS_ERR.get(rep[1], f"ошибка {rep[1]}"))
+        alen = _recvn(s, 1)[0] if rep[3] == 3 else 16 if rep[3] == 4 else 4
+        _recvn(s, alen + 2)   # адрес и порт, к которым привязался прокси, — не нужны
+        return s
+    except Exception:
+        s.close()
+        raise
+
+
+class _SocksHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, proxy=None, **kw):
+        super().__init__(host, **kw)
+        self._socks = proxy
+
+    def connect(self):
+        self.sock = socks5_connect(self._socks, self.host, self.port, self.timeout)
+
+
+class _SocksHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, proxy=None, **kw):
+        super().__init__(host, **kw)
+        self._socks = proxy
+
+    def connect(self):
+        raw = socks5_connect(self._socks, self.host, self.port, self.timeout)
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
+class SocksHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, proxy):
+        super().__init__()
+        self.socks = proxy
+
+    def http_open(self, req):
+        return self.do_open(lambda host, **kw: _SocksHTTPConnection(host, proxy=self.socks, **kw), req)
+
+
+class SocksHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, proxy, context=None):
+        super().__init__(context=context or ssl.create_default_context())
+        self.socks = proxy
+
+    def https_open(self, req):
+        def make(host, **kw):
+            kw["context"] = self._context
+            kw.pop("check_hostname", None)
+            return _SocksHTTPSConnection(host, proxy=self.socks, **kw)
+        return self.do_open(make, req)
+
+
+def is_socks(proxy):
+    return (proxy or "").strip().lower().startswith(("socks5://", "socks5h://"))
+
+
+def proxy_handlers(proxy=None, context=None):
+    """Обработчики urllib для прокси из настроек: HTTP(S)-прокси или SOCKS5/Tor."""
+    proxy = (SETTINGS.get("proxy") if proxy is None else proxy or "").strip()
+    if is_socks(proxy):
+        return [SocksHTTPHandler(proxy), SocksHTTPSHandler(proxy, context)]
+    out = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []
+    if context is not None:
+        out.append(urllib.request.HTTPSHandler(context=context))
+    return out
+
+
 def configure(settings):
     """Применяет настройки: прокси для всех HTTP-запросов, таймаут, API-ключи."""
     global TIMEOUT
     SETTINGS.update(settings or {})
     TIMEOUT = int(SETTINGS.get("timeout") or 15)
-    proxy = (SETTINGS.get("proxy") or "").strip()
-    handlers = []
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    urllib.request.install_opener(urllib.request.build_opener(*handlers))
+    urllib.request.install_opener(urllib.request.build_opener(*proxy_handlers()))
 
 
 def key(name):
@@ -141,12 +245,7 @@ def res_path(name):
 def _open(req, timeout, insecure=False):
     """urlopen с учётом прокси из настроек. insecure=True — без проверки сертификата
     (только как запасной вариант для сайтов с неполной цепочкой сертификатов)."""
-    handlers = []
-    proxy = (SETTINGS.get("proxy") or "").strip()
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    if insecure:
-        handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+    handlers = proxy_handlers(context=ssl._create_unverified_context() if insecure else None)
     return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 
@@ -503,9 +602,8 @@ def _check_site(name, site, u):
     req = urllib.request.Request(probe, headers=headers, method=method)
     opener = (urllib.request.build_opener(_NoRedirect) if kind == "response_url"
               else urllib.request.build_opener())
-    proxy = (SETTINGS.get("proxy") or "").strip()
-    if proxy:
-        opener.add_handler(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    for h in proxy_handlers():
+        opener.add_handler(h)
     body = ""
     try:
         with opener.open(req, timeout=10) as r:

@@ -1477,5 +1477,121 @@ class AnalysisTests(unittest.TestCase):
             AN.bias_set(s, c, "nope", answer="ok")
 
 
+class OpsecLangTests(unittest.TestCase):
+    """3.5 (F): SOCKS5/Tor, транслитерация, язык, перевод без сервиса, легенды, проверка анонимности."""
+
+    def test_socks5_handler_relays_http(self):
+        import urllib.request
+        import socket as _s
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "5")
+                self.end_headers()
+                self.wfile.write(b"hello")
+
+            def log_message(self, *a):
+                pass
+        web = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        seen = {}
+        lst = _s.socket()
+        lst.bind(("127.0.0.1", 0))
+        lst.listen(1)
+
+        def socks():
+            c, _ = lst.accept()
+            c.recv(3)
+            c.sendall(b"\x05\x00")
+            hdr = c.recv(4)
+            n = c.recv(1)[0] if hdr[3] == 3 else 0
+            seen["host"] = c.recv(n).decode()
+            port = struct.unpack(">H", c.recv(2))[0]
+            up = _s.create_connection(("127.0.0.1", port))
+            c.sendall(b"\x05\x00\x00\x01" + bytes(4) + b"\x00\x00")
+
+            def pipe(a, b):
+                try:
+                    while True:
+                        d = a.recv(65536)
+                        if not d:
+                            break
+                        b.sendall(d)
+                except OSError:
+                    pass
+            threading.Thread(target=pipe, args=(up, c), daemon=True).start()
+            pipe(c, up)
+        threading.Thread(target=socks, daemon=True).start()
+        proxy = f"socks5h://127.0.0.1:{lst.getsockname()[1]}"
+        op = urllib.request.build_opener(*T.proxy_handlers(proxy))
+        with op.open(f"http://localhost:{web.server_address[1]}/x", timeout=10) as r:
+            self.assertEqual(r.read(), b"hello")
+        self.assertEqual(seen["host"], "localhost")      # имя разрешил прокси: утечки DNS нет
+        web.shutdown()
+        self.assertTrue(T.is_socks("socks5://1.2.3.4:9050"))
+        self.assertFalse(T.is_socks("http://1.2.3.4:8080"))
+
+    def test_translit_world(self):
+        import provenio_opsec as O
+        v = O.translit_world({"q": "Иван Щукин"})["Для поиска (все варианты)"]
+        self.assertIn("Ivan Shchukin", v)
+        self.assertIn("Iwan Szczukin", v)
+        self.assertIn("Aqjol Särsenov", O.translit_world({"q": "Ақжол Сәрсенов"})["Для поиска (все варианты)"])
+        self.assertIn("Ketevan Beridze", O.translit_world({"q": "ქეთევან ბერიძე"})["Для поиска (все варианты)"])
+        self.assertIn("Kim Minjun", O.translit_world({"q": "김민준"})["Для поиска (все варианты)"])
+        self.assertIn("Mohammed Ali", O.translit_world({"q": "محمد علي"})["Для поиска (все варианты)"])
+        self.assertEqual(O.translit_world({"q": "さくら"})["Варианты"]["Хэпбёрн"], "Sakura")
+        self.assertEqual(O.translit_world({"q": "王伟"})["Варианты"]["Пиньинь (фамилия + имя)"], "Wang Wei")
+
+    def test_lang_detect(self):
+        import provenio_opsec as O
+        cases = {"Це український текст, і він не дуже довгий": "uk", "Бұл қазақ тіліндегі мәтін және ол ұзын емес": "kk",
+                 "Это просто текст на русском языке, и он не длинный": "ru", "این یک متن فارسی است که طولانی نیست": "fa",
+                 "This is an English text and it is not long at all": "en", "Dies ist ein deutscher Text und er ist nicht lang": "de"}
+        for t, code in cases.items():
+            self.assertEqual(O.detect_lang(t)[0][0], code, t)
+
+    def test_translate_without_service_gives_links(self):
+        import provenio_opsec as O
+        old = P.load_settings
+        P.load_settings = lambda: {"keys": {}, "proxy": ""}
+        try:
+            r = O.translate({"q": "en: Привет, мир"})
+        finally:
+            P.load_settings = old
+        self.assertEqual(r["На язык"], "английский")
+        self.assertIn("translate.google.com", r["Google Переводчик"])
+
+    def test_puppets_no_passwords(self):
+        import provenio_opsec as O
+        s = new_store()
+        c = s.add_case("Легенды")
+        lst = O.puppet_save(s, {"name": "Анна", "platform": "VK", "handle": "anna_k"})
+        pid = lst[0]["id"]
+        with self.assertRaises(ValueError):
+            O.puppet_save(s, {"name": "Б", "platform": "X", "notes": "пароль: 12345"})
+        O.puppet_use(s, pid, c, "смотрела профили")
+        x = O.puppets(s)[0]
+        self.assertEqual((x["used"][0]["case_name"], x["used"][0]["what"]), ("Легенды", "смотрела профили"))
+        self.assertTrue(any(r["action"] == "puppet_used" for r in s.db.execute("SELECT action FROM audit")))
+        self.assertEqual(O.puppet_delete(s, pid), [])
+
+    def test_opsec_check_detects_proxy_leak(self):
+        import provenio_opsec as O
+        old_ip, old_ls = O._ip_via, P.load_settings
+        O._ip_via = lambda handlers, timeout=20: {"IP": "203.0.113.5", "IsTor": False}
+        P.load_settings = lambda: {"keys": {}, "proxy": "socks5://127.0.0.1:9050", "stealth_ua": True}
+        try:
+            r = O.opsec_check()
+        finally:
+            O._ip_via, P.load_settings = old_ip, old_ls
+        self.assertEqual(r["Итог"], "есть риски")
+        self.assertTrue(any("не скрывает" in w for w in r["Предупреждения"]))
+        self.assertTrue(any("socks5h" in w for w in r["Предупреждения"]))
+
+
 if __name__ == "__main__":
     unittest.main()

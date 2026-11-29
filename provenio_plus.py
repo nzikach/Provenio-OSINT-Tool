@@ -82,7 +82,7 @@ def capture_page(url, screenshot=True, pdf=False, timeout=45, width=1366, height
             "--disable-extensions", "--hide-scrollbars", "--mute-audio", "--disable-sync",
             f"--user-data-dir={os.path.join(work, 'profile')}", "--virtual-time-budget=6000",
             f"--user-agent={T.BROWSER_UA}"]
-    proxy = (T.SETTINGS.get("proxy") or "").strip()
+    proxy = (T.SETTINGS.get("proxy") or "").strip().replace("socks5h://", "socks5://")   # Chrome понимает только socks5:// (DNS всё равно через прокси)
     if proxy:
         base.append(f"--proxy-server={proxy}")
     if screenshot:

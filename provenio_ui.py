@@ -33,6 +33,7 @@ import provenio_auth as A   # 2.2: локальная учётная запис�
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_lan as LANM  # 2.6: интерфейс на телефоне через домашнюю сеть
+import provenio_opsec as OP  # 3.5: транслитерация, язык, перевод, анонимность, легенды
 import provenio_analysis as AN  # 3.5: вес выводов, ICD 203, стилометрия, ритм двух аккаунтов, искажения
 import provenio_media as MD  # 3.5: признаки ИИ, Sentinel-2, первое появление, горизонт, карточка 5W
 import provenio_report as RP  # 3.5: Berkeley Protocol, журнал передачи и ИИ, DOCX/PDF, скрытие данных, презентация
@@ -479,6 +480,23 @@ def unique_api(path, q, body):
                              note=f"{r['verdict'] or ''} {r['similarity'] if r['similarity'] is not None else ''}%")
             return r
         return start_custom("witness", src["url"], work, saveable=False)
+    if path == "netmode":
+        st = P.load_settings()
+        px = (st.get("proxy") or "").strip()
+        u = urllib.parse.urlparse(px if "://" in px else "http://" + px) if px else None
+        tor = bool(u and u.hostname in ("127.0.0.1", "localhost") and u.port in (9050, 9150) and TL.is_socks(px))
+        return {"mode": "tor" if tor else "socks" if TL.is_socks(px) else "proxy" if px else "direct",
+                "stealth_ua": bool(st.get("stealth_ua")), "gentle": bool(st.get("gentle")),
+                "break_min": int(st.get("break_min") or 0) if str(st.get("break_min") or "0").isdigit() else 0}
+    if path == "puppets":
+        act = (body or {}).get("action")
+        if act == "save":
+            return OP.puppet_save(S, body.get("data") or {})
+        if act == "delete":
+            return OP.puppet_delete(S, str(body["id"]))
+        if act == "use":
+            return OP.puppet_use(S, str(body["id"]), int(body["case"]), body.get("what", ""))
+        return OP.puppets(S)
     if path == "weights":
         return AN.conclusion_weights(S, int(qv("case")))
     if path == "icd":
@@ -919,7 +937,8 @@ def api(path, q, body):
         print(f"[{time.strftime('%H:%M:%S')}] замер интерфейса: " + json.dumps(body, ensure_ascii=False)[:1500], flush=True)
         return {}
     if path in ("anchors", "anchor", "anchor_check", "witness", "ach", "geopuzzle_features", "geopuzzle",
-                "berkeley", "custody", "ai_log", "redact_shot", "mediacard", "weights", "icd", "bias"):
+                "berkeley", "custody", "ai_log", "redact_shot", "mediacard", "weights", "icd", "bias",
+                "puppets", "netmode"):
         return unique_api(path, q, body)
     if path == "info":
         return {"version": P.APP_VERSION, "data_dir": P.DATA_DIR, "frozen": P.FROZEN, "portable": P.PORTABLE,
@@ -1724,6 +1743,11 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
 .sev{font-weight:600;font-size:11px;padding:1px 6px;border-radius:4px;border:1px solid currentColor}
 .sev.c{color:var(--bad)}.sev.h{color:#ff9f6b}.sev.m{color:var(--warn)}.sev.i{color:var(--mu)}
 table.t{width:100%;border-collapse:collapse;font-size:12px}
+.netb.warn{border-color:var(--warn);color:var(--warn)}
+body.gentle img:not(.reveal),body.gentle video:not(.reveal){filter:blur(18px) grayscale(1);cursor:zoom-in}
+body.gentle .nogentle img,body.gentle .auth img{filter:none}
+.brk{position:fixed;right:18px;bottom:18px;z-index:90;max-width:340px;background:var(--bg2);border:1px solid var(--line2);padding:14px 16px;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+.pup{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}
 .tlsw{display:flex;gap:6px;margin:0 0 12px -24px}.tlsw .on{border-color:var(--fg);color:var(--fg)}
 .tl.lanesmode{padding-left:0}.tl.lanesmode::before{display:none}.tl.lanesmode .tlsw,.tl.lanesmode .ctrbox{margin-left:0!important}.lanes{overflow:hidden}.lanes svg{display:block;width:100%;height:auto}.lanes .ln{fill:var(--mu);font-size:11px}.lanes .lg{stroke:var(--line)}
 .lanes .lx{stroke:var(--line);stroke-dasharray:2 4}.lanes .lt{fill:var(--mu);font-size:10px}.lanes .ld{fill:var(--fg)}.lanes .ld.tool{fill:var(--bg);stroke:var(--fg);stroke-width:1.5}
@@ -2015,6 +2039,7 @@ label.f input{height:36px}
  <header>
   <div class="crumb">Кейсы / <b id="crumbc">—</b></div>
   <div class="grow"></div>
+  <button class="ghost netb" id="netb" title="Через какую сеть Provenio ходит на сайты">Сеть</button>
   <span class="pill" id="pill"></span>
   <button class="ghost" id="cmp">Сравнить</button>
   <button class="ghost" id="anb">Анализ<svg class="i" data-i="down"></svg></button>
@@ -2154,7 +2179,7 @@ $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPro
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
-  ["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
+  ["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -2557,6 +2582,10 @@ const TOOLS=[
  {id:"evidence_verify",cat:"Файлы и медиа",tn:"Проверка пакета доказательств",td:"Выберите ZIP, выгруженный из Provenio: хэши файлов и цепочка аудита будут пересчитаны",ph:"выберите ZIP-файл →",file:1,fileOnly:1,accept:".zip"},
  {id:"github",cat:"OSINT: люди",tn:"GitHub-разведка",td:"Профиль, организации, языки, email из публичных коммитов, SSH-ключи",ph:"username"},
  {id:"telegram",cat:"OSINT: люди",tn:"Telegram-канал",td:"Публичный канал: описание, подписчики, последние посты, упоминания и ссылки",ph:"@channel или t.me/channel"},
+ {id:"translit_world",cat:"OSINT: люди",tn:"Имя на всех алфавитах",td:"Написания имени по разным системам: паспорт, СМИ, немецкая и польская традиции, казахская латиница, грузинский, армянский, греческий, иврит, арабский, корейский, кана, китайские фамилии",ph:"Иван Щукин · ქეთევან · 김민준 · محمد"},
+ {id:"lang_detect",cat:"OSINT: люди",tn:"Язык текста",td:"Определение языка без интернета: алфавит, особые буквы, служебные слова. Отличает русский, украинский, казахский, персидский и арабский",ph:"вставьте текст",area:1},
+ {id:"translate",cat:"OSINT: люди",tn:"Перевод",td:"Через ваш сервис: DeepL, LibreTranslate или локальная модель Ollama. Начните с «en:», чтобы переводить на английский",ph:"текст на любом языке",area:1,wide:1},
+ {id:"opsec_check",cat:"Информационная безопасность",tn:"Моя анонимность",td:"Какой IP видят сайты, работает ли прокси или Tor, утечки DNS, как Provenio представляется сайтам",ph:"без ввода — просто нажмите «Запустить»"},
  {id:"stylometry",cat:"OSINT: люди",tn:"Стилометрия: один ли автор",td:"Сравнение стиля текстов: служебные слова, триграммы, привычки (многоточия, скобки, тире, «ё», эмодзи). Тексты разделяйте строкой ---, подпись — строкой «# имя»",ph:"# аккаунт A\nтекст…\n---\n# аккаунт B\nтекст…",area:1,wide:1},
  {id:"rhythm_compare",cat:"OSINT: люди",tn:"Ритм двух аккаунтов",td:"Совпадают ли часы активности, «сон» и дни недели, отвечают ли аккаунты друг другу в пределах 10 минут. Два блока дат через ---",ph:"# A\n2025-03-01 14:05\n2025-03-01 18:40\n…\n---\n# B\n2025-03-01 14:09\n…",area:1,wide:1},
  {id:"telegram_archive",cat:"OSINT: люди",tn:"Архив Telegram-канала",td:"Все посты публичного канала с начала: даты, просмотры, пересылки, правки, медиа. Через пробел — сколько страниц (по 20 постов)",ph:"@channel 30"},
@@ -2725,7 +2754,7 @@ async function runTool(btn){
  const body={name:id,q};
  if(fi&&fi.files[0]&&(!q||q.startsWith("Файл: "))){try{body.file=await readFile(fi.files[0]);body.filename=fi.files[0].name;body.q=fi.files[0].name;LASTFILE[id]=fi.files[0]}catch(x){return toast(x.message,"bad")}}
  else if(t.fileOnly)return toast("Выберите файл","bad");
- if(!body.q&&!body.file&&!["timestamp","uuid"].includes(id))return toast("Введите значение","bad");
+ if(!body.q&&!body.file&&!["timestamp","uuid","opsec_check"].includes(id))return toast("Введите значение","bad");
  if(q.startsWith("Файл: ")&&!body.file)return toast("Выберите файл заново","bad");
  const mode=card.querySelector(".tf-mode");if(mode)body.mode=mode.value;
  if(btn.dataset.act&&id==="transform")body.action=btn.dataset.act;
@@ -3004,13 +3033,16 @@ $("#rep").onclick=e=>{e.stopPropagation();if(!cur)return toast("Сначала �
 $("#cmp").onclick=openCompare;
 $("#ddir").onclick=async()=>{const i=await api("info");try{await api("open_data_dir",{})}catch(x){}toast("Данные: "+i.data_dir,"ok")};
 $("#set").onclick=openSettings;
-const KEYN={shodan:"Shodan",virustotal:"VirusTotal",abuseipdb:"AbuseIPDB",urlscan:"urlscan.io",otx:"AlienVault OTX",github:"GitHub token",anthropic:"Claude API (Anthropic)"};
+const KEYN={shodan:"Shodan",virustotal:"VirusTotal",abuseipdb:"AbuseIPDB",urlscan:"urlscan.io",otx:"AlienVault OTX",github:"GitHub token",anthropic:"Claude API (Anthropic)",
+ deepl:"DeepL (перевод)",libretranslate:"LibreTranslate: ключ",opensanctions:"OpenSanctions",companies_house:"Companies House (Великобритания)",opencorporates:"OpenCorporates",
+ etherscan:"Etherscan",mapillary:"Mapillary: токен",windy:"Windy Webcams"};
 const chk=(id,on,t)=>`<label class="gl" style="color:var(--tx)"><input type="checkbox" id="${id}" ${on?"checked":""}> ${t}</label>`;
 async function openSettings(){const s=await api("settings"),i=await api("info");
  const b=modal("Настройки",`<div class="hint" style="margin-bottom:10px">Все ключи необязательны: без них работают бесплатные источники. Ключи хранятся только на этом компьютере,
   зашифрованные средствами Windows (DPAPI) — их может расшифровать только ваша учётная запись. Здесь видны только последние 4 символа,
   а из ошибок, отчётов и сохранённых результатов ключи вырезаются. Платные сервисы вы оплачиваете им напрямую — Provenio ничего не берёт.</div>
-  <div class="frow"><label>Прокси (HTTP/HTTPS)</label><input id="sproxy" placeholder="http://127.0.0.1:8080" value="${esc(s.proxy)}"></div>
+  <div class="frow"><label>Прокси: HTTP, SOCKS5 или Tor</label><input id="sproxy" placeholder="http://127.0.0.1:8080 или socks5h://127.0.0.1:9050" value="${esc(s.proxy)}"></div>
+  <div class="row" style="gap:8px;margin:-2px 0 10px"><button class="ghost" id="stor" type="button">Tor Browser (9150)</button><button class="ghost" id="stor2" type="button">Служба Tor (9050)</button><button class="ghost" id="sopsec" type="button">Проверить анонимность</button></div>
   <div class="frow"><label>Таймаут запросов, с</label><input id="stime" type="number" min="5" max="120" value="${esc(s.timeout)}"></div>
   ${Object.keys(KEYN).map(k=>`<div class="frow"><label>${KEYN[k]}</label><input data-k="${k}" class="skey" placeholder="не задан" value="${esc(s.keys[k]||"")}"></div>`).join("")}
   <div class="frow"><label>Модель для ИИ-сводки</label><select id="smodel">${(i.ai_models||[]).map(m=>`<option ${m===s.ai_model?"selected":""}>${m}</option>`).join("")}</select></div>
@@ -3022,6 +3054,14 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
    ${chk("stsa",s.tsa_enabled,"Заверять manifest.json у независимой службы времени (TSA)")}
    ${chk("sots",s.ots_enabled!==false,"Закреплять пакет в блокчейне Bitcoin (OpenTimestamps, бесплатно)")}
    <div class="frow"><label>Служба TSA</label><input id="stsau" placeholder="http://timestamp.digicert.com (по умолчанию)" value="${esc(s.tsa_url||"")}"></div></div>
+  <div class="sec"><b>Скрытность</b>${chk("sstealth",s.stealth_ua,"Представляться сайтам обычным браузером (иначе сайт видит «Provenio … OSINT-research»)")}</div>
+  <div class="sec"><b>Забота о себе</b>${chk("sgentle",s.gentle,"Бережный режим: размывать картинки и скриншоты, пока не нажмёте на них")}
+   <div class="frow"><label>Напоминать о перерыве каждые, мин</label><input id="sbreak" type="number" min="0" max="240" placeholder="0 — не напоминать" value="${esc(s.break_min||"")}"></div></div>
+  <div class="sec"><b>Перевод и локальная модель</b>
+   <div class="frow"><label>LibreTranslate: адрес</label><input id="strurl" placeholder="https://libretranslate.example.org" value="${esc(s.translate_url||"")}"></div>
+   <div class="frow"><label>Ollama: адрес</label><input id="sollama" placeholder="http://127.0.0.1:11434" value="${esc(s.ollama_url||"")}"></div>
+   <div class="frow"><label>Ollama: модель</label><input id="sollm" placeholder="qwen2.5:7b (пусто — первая установленная)" value="${esc(s.ollama_model||"")}"></div>
+   <div class="hint">Локальная модель работает на вашем компьютере: текст кейса никуда не отправляется.</div></div>
   <div class="sec"><b>Прочее</b>${chk("supd",s.check_updates,"Проверять обновления на GitHub при запуске")}</div>
   <div class="sec"><b>Портативный режим</b><div class="hint">${i.portable?"✓ Включён: данные хранятся в папке ProvenioData рядом с программой.":"Данные в профиле пользователя: "+esc(i.data_dir)}</div>
    ${i.portable?"":`<button class="ghost" id="sport" style="margin-top:6px">Перенести данные к программе (флешка)</button>`}</div>
@@ -3030,8 +3070,12 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
  b.querySelector("#ssave").onclick=async()=>{const keys={};b.querySelectorAll(".skey").forEach(x=>keys[x.dataset.k]=x.value);
   const g=id=>b.querySelector(id);
   try{await api("settings",{proxy:g("#sproxy").value,timeout:+g("#stime").value||15,keys,ai_model:g("#smodel").value,
-   capture_screenshot:g("#scap").checked,capture_pdf:g("#spdf").checked,tsa_enabled:g("#stsa").checked,ots_enabled:g("#sots").checked,tsa_url:g("#stsau").value,check_updates:g("#supd").checked});
-   toast("Настройки сохранены","ok");closeModal()}catch(x){toast(x.message,"bad")}};
+   capture_screenshot:g("#scap").checked,capture_pdf:g("#spdf").checked,tsa_enabled:g("#stsa").checked,ots_enabled:g("#sots").checked,tsa_url:g("#stsau").value,check_updates:g("#supd").checked,
+   stealth_ua:g("#sstealth").checked,gentle:g("#sgentle").checked,break_min:g("#sbreak").value,translate_url:g("#strurl").value,ollama_url:g("#sollama").value,ollama_model:g("#sollm").value});
+   toast("Настройки сохранены","ok");closeModal();loadCare()}catch(x){toast(x.message,"bad")}};
+ b.querySelector("#stor").onclick=()=>{b.querySelector("#sproxy").value="socks5h://127.0.0.1:9150"};
+ b.querySelector("#stor2").onclick=()=>{b.querySelector("#sproxy").value="socks5h://127.0.0.1:9050"};
+ b.querySelector("#sopsec").onclick=()=>{closeModal();openOpsec()};
  bindAccount(b);
  const sp=b.querySelector("#sport");if(sp)sp.onclick=async()=>{if(!confirm("Скопировать все данные в папку ProvenioData рядом с программой и включить портативный режим?"))return;
   try{const r=await api("portable",{});toast(r.message,"ok");closeModal()}catch(x){toast(x.message,"bad")}}}
@@ -3167,6 +3211,33 @@ async function openContradictions(){if(!cur)return toast("Сначала выб�
 
 /* =================== 3.5: СОХРАНЕНИЕ ДОКАЗАТЕЛЬСТВ =================== */
 const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео",redacted:"Скриншот (скрыто)"};
+/* --- 3.5: сеть, легенды, бережный режим, перерывы --- */
+const NETL={tor:"Tor",socks:"SOCKS5",proxy:"Прокси",direct:"Напрямую"};let CARE={break_min:0},ACTIVE=0,LASTIN=Date.now(),SNOOZE=0;
+async function loadCare(){try{CARE=await api("netmode")}catch(_){return}const n=$("#netb");
+ if(n){n.textContent="Сеть: "+NETL[CARE.mode];n.classList.toggle("warn",CARE.mode==="direct");n.title=CARE.mode==="direct"?"Сайты видят ваш IP-адрес. Нажмите, чтобы проверить анонимность":"Запросы идут через "+NETL[CARE.mode]}
+ document.body.classList.toggle("gentle",!!CARE.gentle)}
+$("#netb").onclick=()=>openOpsec();
+["pointerdown","keydown","wheel"].forEach(t=>addEventListener(t,()=>{LASTIN=Date.now()},{passive:true}));
+setInterval(()=>{if(!CARE.break_min||document.visibilityState!=="visible"||Date.now()-LASTIN>120000)return;ACTIVE+=30;
+ if(ACTIVE>=CARE.break_min*60&&Date.now()>SNOOZE&&!$("#brk")){const d=document.createElement("div");d.id="brk";d.className="brk";d.setAttribute("role","status");
+  d.innerHTML=`<b>Вы работаете ${Math.round(ACTIVE/60)} минут без перерыва</b><div class="mu">Отойдите от экрана хотя бы на 5 минут: тяжёлые материалы утомляют незаметно.</div><div class="row" style="gap:8px;margin-top:8px"><button class="btn" data-b="done">Сделал перерыв</button><button class="ghost" data-b="later">Через 10 минут</button></div>`;
+  d.onclick=e=>{const b=e.target.closest("[data-b]");if(!b)return;if(b.dataset.b==="done")ACTIVE=0;else SNOOZE=Date.now()+600000;d.remove()};document.body.append(d)}},30000);
+document.addEventListener("click",e=>{if(!document.body.classList.contains("gentle"))return;const im=e.target.closest("img,video");
+ if(im&&!im.classList.contains("reveal")&&!im.closest(".nogentle")){e.preventDefault();e.stopPropagation();im.classList.add("reveal")}},true);
+async function openOpsec(){const b=modal("Моя анонимность",`<div class="hint">Что о вас видят сайты, когда Provenio собирает данные. Проверка обращается к check.torproject.org напрямую и через ваш прокси.</div><div class="prog ind" style="margin:12px 0"><i></i></div><div id="opr"></div>`);
+ try{const j=await api("job",{name:"opsec_check",q:"проверка"});const f=await waitJob(j.id);const pb=b.querySelector(".prog");if(pb)pb.remove();
+  const r=f.result||{"Ошибка":f.error},box=b.querySelector("#opr");if(!box)return;
+  box.innerHTML=`<div class="flag ${r["Итог"]==="в порядке"?"":"warn"}"><b>${esc(r["Итог"]||"")}</b>${(r["Предупреждения"]||[]).map(w=>`<div>${esc(w)}</div>`).join("")}</div>`+fmtAny(Object.fromEntries(Object.entries(r).filter(([k])=>!["Итог","Предупреждения"].includes(k))))}catch(x){toast(x.message,"bad")}}
+const PUPF=[["name","Имя легенды"],["platform","Платформа"],["handle","Ник или ссылка"],["email","Почта легенды"],["phone","Телефон легенды"],["status","Статус: активна, заблокирована, выведена"],["persona","Биография и детали легенды"],["notes","Заметки (без паролей)"]];
+async function openPuppets(){const b=modal("Легенды аналитика",`<div class="hint">Учёт подставных аккаунтов (sock puppets): какая легенда где зарегистрирована и в каких кейсах использовалась. Пароли сюда не вводятся — храните их в менеджере паролей.</div><div id="pul"></div>
+  <details style="margin-top:12px"><summary class="cap" style="cursor:pointer">Добавить легенду</summary><div class="cform">${PUPF.map(([k,l])=>`<input data-pf="${k}" placeholder="${l}" aria-label="${l}">`).join("")}<button id="pua">Сохранить легенду</button></div></details>`);
+ const draw=l=>{const box=b.querySelector("#pul");if(!box)return;box.innerHTML=l.length?l.map(x=>`<div class="pup"><div class="grow"><b>${esc(x.name)}</b> <span class="mu">· ${esc(x.platform)}${x.handle?" · "+esc(x.handle):""}${x.status?" · "+esc(x.status):""}</span>
+   ${x.persona?`<div class="mu" style="font-size:12px">${esc(x.persona)}</div>`:""}<div class="mu" style="font-size:12px">Использована: ${(x.used||[]).length} раз${(x.used||[]).length?" · последний — "+esc(x.used[x.used.length-1].ts)+" в «"+esc(x.used[x.used.length-1].case_name)+"»":""}</div></div>
+   <button class="ghost" data-pu="${x.id}" ${cur?"":"disabled"}>Отметить в этом кейсе</button><button class="ghost x2" data-pd="${x.id}" aria-label="Удалить легенду" title="Удалить легенду"></button></div>`).join(""):'<div class="empty" style="padding:20px">Легенд пока нет</div>'};
+ draw(await api("puppets"));
+ b.onclick=async e=>{try{if(e.target.id==="pua"){const data={};b.querySelectorAll("[data-pf]").forEach(i=>data[i.dataset.pf]=i.value);draw(await api("puppets",{action:"save",data}));b.querySelectorAll("[data-pf]").forEach(i=>i.value="");toast("Легенда сохранена","ok")}
+  const u=e.target.closest("[data-pu]");if(u){const what=prompt("Что делали этой легендой в кейсе?","просмотр профилей");if(what===null)return;draw(await api("puppets",{action:"use",id:u.dataset.pu,case:cur.id,what}));toast("Использование записано в журнал аудита","ok")}
+  const d=e.target.closest("[data-pd]");if(d&&confirm("Удалить легенду из списка? Запись останется в журнале аудита.")){draw(await api("puppets",{action:"delete",id:d.dataset.pd}))}}catch(x){toast(x.message,"bad")}}}
 let TLMODE="list";
 const tlSwitch=()=>`<div class="tlsw" role="group" aria-label="Вид хронологии"><button class="ghost ${TLMODE!=="lanes"?"on":""}" data-tlm="list">Список</button><button class="ghost ${TLMODE==="lanes"?"on":""}" data-tlm="lanes">Дорожки</button></div>`;
 document.addEventListener("click",e=>{const b=e.target.closest("#tline [data-tlm]");if(b){TLMODE=b.dataset.tlm;renderTimeline()}});
@@ -3694,7 +3765,7 @@ async function showAuth(){STARTED&&closeModal();const a=$("#auth");a.hidden=fals
   const y=e.target.closest("[data-eye]");if(y){const i=box.querySelector("#"+y.dataset.eye);i.type=i.type==="password"?"text":"password"}}}
 function enter(r){T=r.token;ME=r.user;$("#auth").hidden=true;$("#uname").textContent=ME.username;$("#uav").textContent=ME.username.slice(0,1);
  if(ME.terms_version!==ME.current_terms)termsUpdate();
- if(!STARTED){STARTED=true;renderTools();moveInk();sizeCv();setTimeout(checkUpdates,4000)}cur=null;loadCases()}
+ if(!STARTED){STARTED=true;renderTools();moveInk();sizeCv();setTimeout(checkUpdates,4000)}cur=null;loadCases();loadCare()}
 function termsUpdate(){const b=modal("Обновлены условия",`<div class="hint">Условия использования и Политика конфиденциальности изменились. Прочитайте их и примите, чтобы продолжить, или выйдите.</div>
  <div class="docs" style="margin:12px 0"><button class="ghost" data-doc="terms">Условия</button><button class="ghost" data-doc="privacy">Конфиденциальность</button></div>
  <div class="row"><button class="btn" id="tacc">Принимаю</button><button class="ghost" id="tdec">Не принимаю — выйти</button></div>`);

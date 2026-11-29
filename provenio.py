@@ -142,8 +142,16 @@ def collection_context():
             net = "через Tor (" + net + ")"
     else:
         net = "напрямую — сайт видел ваш IP-адрес"
+    import provenio_tools as _T
+    if u_scheme_socks(proxy):
+        net = net.replace("через прокси", "через SOCKS5")
+    ua = _T.BROWSER_UA if load_settings().get("stealth_ua") else USER_AGENT
     return {"Программа": f"{APP_NAME} {APP_VERSION}", "Компьютер": socket.gethostname(),
-            "Часовой пояс": time.strftime("%z"), "Сеть": net, "User-Agent": USER_AGENT}
+            "Часовой пояс": time.strftime("%z"), "Сеть": net, "User-Agent": ua}
+
+
+def u_scheme_socks(proxy):
+    return (proxy or "").lower().startswith(("socks5://", "socks5h://"))
 
 
 def sha256_bytes(b):
@@ -627,7 +635,9 @@ class Store:
         """Загрузка страницы. Если сайт отдаёт неполную цепочку сертификатов, страница
         всё равно архивируется, но в статусе честно помечается «TLS не проверен»."""
         import ssl
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
+        import provenio_tools as _T
+        ua = _T.BROWSER_UA if load_settings().get("stealth_ua") else USER_AGENT
+        req = urllib.request.Request(url, headers={"User-Agent": ua,
                                                    "Accept": "text/html,*/*;q=0.8"})
         note = ""
         try:
@@ -635,10 +645,9 @@ class Store:
         except urllib.error.URLError as e:
             if not isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError):
                 raise
-            handlers = [urllib.request.HTTPSHandler(context=ssl._create_unverified_context())]
-            proxy = load_settings().get("proxy")
-            if proxy:
-                handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            handlers = _T.proxy_handlers(load_settings().get("proxy") or "", ssl._create_unverified_context())
+            if not handlers:
+                handlers = [urllib.request.HTTPSHandler(context=ssl._create_unverified_context())]
             r = urllib.request.build_opener(*handlers).open(req, timeout=25)
             note = " (TLS не проверен)"
         with r:
@@ -1900,9 +1909,13 @@ def _dpapi(data, protect):
         kernel32.LocalFree(dst.pbData)
 
 
-SECRET_KEYS = ("shodan", "virustotal", "abuseipdb", "urlscan", "otx", "github", "anthropic")
+SECRET_KEYS = ("shodan", "virustotal", "abuseipdb", "urlscan", "otx", "github", "anthropic",
+               "deepl", "libretranslate", "opensanctions", "companies_house", "opencorporates", "mapillary", "windy",
+               "etherscan")
 OPTIONS = {"capture_screenshot": True, "capture_pdf": False, "tsa_enabled": True, "tsa_url": "",
-           "check_updates": False, "ai_model": "claude-opus-5-5", "ots_enabled": True}
+           "check_updates": False, "ai_model": "claude-opus-5-5", "ots_enabled": True,
+           "stealth_ua": False, "gentle": False, "break_min": "", "translate_url": "",
+           "ollama_url": "", "ollama_model": ""}
 
 
 def load_settings():
