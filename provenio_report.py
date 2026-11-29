@@ -363,8 +363,9 @@ def build_slides(store, case, redact=False):
         elif s["kind"] == "entity" and ref.isdigit() and int(ref) in ents:
             en = ents[int(ref)]
             extra = f'<p class="m">{e(en["type"])} · достоверность {en["confidence"]}% · источников {len(en["sources"])}</p>'
+        note = "<p>" + e(s["note"]) + "</p>" if s.get("note") else ""
         slides.append(f'<section><div class="k">Шаг {i + 1} из {len(chain)} · {e(P._CHAIN_LABEL.get(s["kind"], s["kind"]))}</div>'
-                      f'<h2>{e(s["title"])}</h2>{f"<p>{e(s["note"])}</p>" if s.get("note") else ""}{extra}{img}</section>')
+                      f'<h2>{e(s["title"])}</h2>{note}{extra}{img}</section>')
     page = f"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(case['name'])} — цепочка</title><style>
 html,body{{margin:0;height:100%;background:#0b0b0c;color:#ededed;font:18px/1.5 system-ui,"Segoe UI",sans-serif}}
