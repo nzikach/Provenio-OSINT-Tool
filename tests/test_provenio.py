@@ -1247,5 +1247,84 @@ class PreserveTests(unittest.TestCase):
             T._get = old
 
 
+class ReportProtocolTests(unittest.TestCase):
+    """3.5 (C): Berkeley Protocol, журнал передачи, журнал ИИ, скрытие данных, DOCX, презентация."""
+
+    def _case(self):
+        s = new_store()
+        c = s.add_case("Протокол")
+        dg, fn = s._save_snapshot(b"<p>ivan.petrov@mail.example +7 916 123-45-67</p>", "html")
+        sid = s.db.execute("INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,kind,ctype,ctx) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (c, "https://a.example/", "https://a.example/", "2026-01-11 10:00:00 UTC",
+                                                              "OK 200", "A", dg, 40, fn, "web", "text/html",
+                                                              json.dumps(P.collection_context(), ensure_ascii=False))).lastrowid
+        s.db.commit()
+        s._link_entities(c, sid, {("email", "ivan.petrov@mail.example"), ("person", "Иван Петров")})
+        s.db.commit()
+        return s, c, sid
+
+    def test_collection_context(self):
+        ctx = P.collection_context()
+        self.assertIn("Сеть", ctx)
+        self.assertTrue(ctx["Программа"].startswith("Provenio"))
+
+    def test_berkeley_auto_and_manual(self):
+        import provenio_report as RP
+        s, c, sid = self._case()
+        b = RP.berkeley(s, c)
+        st_ = {it["key"]: it["state"] for sec in b["sections"] for it in sec["items"]}
+        self.assertEqual((st_["hash"], st_["context"], st_["audit"], st_["custody"]), ("done", "done", "done", "todo"))
+        s.custody_add(c, "Аналитик", "Редактор", "пакет доказательств", "лично", "ab" * 32)
+        s.kv_set(c, "berkeley", {"legal": True, "media": "na"})
+        b2 = RP.berkeley(s, c)
+        st2 = {it["key"]: it["state"] for sec in b2["sections"] for it in sec["items"]}
+        self.assertEqual((st2["custody"], st2["legal"], st2["media"]), ("done", "done", "na"))
+        self.assertEqual(b2["total"], b["total"] - 1)
+        with self.assertRaises(ValueError):
+            s.custody_add(c, "", "Кому", "что", "")
+
+    def test_ai_log_hashes(self):
+        import hashlib
+        s, c, _ = self._case()
+        lid = s.ai_log_add(c, "Anthropic", "claude-opus-5-5", "Сводка", "запрос", "ответ")
+        x = s.ai_logs(c)[0]
+        self.assertEqual(x["prompt_sha"], hashlib.sha256("запрос".encode()).hexdigest())
+        self.assertEqual(x["reviewed"], 0)
+        s.ai_log_review(lid)
+        self.assertEqual(s.ai_logs(c)[0]["reviewed"], 1)
+
+    def test_redacted_report(self):
+        import provenio_report as RP
+        s, c, _ = self._case()
+        full = RP.full_report(s, s.case(c))
+        self.assertIn("ivan.petrov@mail.example", full)
+        self.assertIn("Berkeley Protocol", full)
+        red = RP.full_report(s, s.case(c), redact=True)
+        self.assertNotIn("ivan.petrov@mail.example", red)
+        self.assertNotIn("Иван Петров", red)
+        self.assertIn("i•••@mail.example", red)
+        self.assertIn("И. П.", red)
+        self.assertNotIn("123-45-67", RP.redact_html(s, c, "тел. +7 916 123-45-67"))
+
+    def test_docx_and_slides(self):
+        import xml.dom.minidom
+        import provenio_report as RP
+        s, c, sid = self._case()
+        s.chain_add(c, "source", "Нашли страницу", ref=str(sid))
+        s.chain_add(c, "conclusion", "Это один человек", note="две независимые копии")
+        for brief in (False, True):
+            z = zipfile.ZipFile(io.BytesIO(RP.build_docx(s, s.case(c), brief=brief)))
+            self.assertIn("[Content_Types].xml", z.namelist())
+            doc = z.read("word/document.xml").decode("utf-8")
+            xml.dom.minidom.parseString(doc)
+            self.assertIn("Это один человек", doc)
+        red = zipfile.ZipFile(io.BytesIO(RP.build_docx(s, s.case(c), redact=True))).read("word/document.xml").decode()
+        self.assertNotIn("ivan.petrov@mail.example", red)
+        xml.dom.minidom.parseString(red)
+        sl = RP.build_slides(s, s.case(c)).decode("utf-8")
+        self.assertEqual(sl.count("<section>"), 3)
+        self.assertIn("Шаг 2 из 2", sl)
+
+
 if __name__ == "__main__":
     unittest.main()

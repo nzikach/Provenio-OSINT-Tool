@@ -130,6 +130,22 @@ def now_iso():
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def collection_context():
+    """Условия сбора (Berkeley Protocol): чем, откуда и через какую сеть получен источник.
+    Логин и пароль прокси не записываются."""
+    import socket
+    proxy = (load_settings().get("proxy") or "").strip()
+    if proxy:
+        u = urllib.parse.urlparse(proxy if "://" in proxy else "http://" + proxy)
+        net = f"через прокси {u.scheme}://{u.hostname}:{u.port or ''}".rstrip(":")
+        if u.hostname in ("127.0.0.1", "localhost") and u.port in (9050, 9150):
+            net = "через Tor (" + net + ")"
+    else:
+        net = "напрямую — сайт видел ваш IP-адрес"
+    return {"Программа": f"{APP_NAME} {APP_VERSION}", "Компьютер": socket.gethostname(),
+            "Часовой пояс": time.strftime("%z"), "Сеть": net, "User-Agent": USER_AGENT}
+
+
 def sha256_bytes(b):
     return hashlib.sha256(b).hexdigest()
 
@@ -550,13 +566,21 @@ class Store:
         CREATE TABLE IF NOT EXISTS chain(
             id INTEGER PRIMARY KEY, case_id INTEGER, parent_id INTEGER, kind TEXT, ref TEXT DEFAULT '',
             title TEXT, note TEXT DEFAULT '', created TEXT);
+        CREATE TABLE IF NOT EXISTS kv(
+            case_id INTEGER, key TEXT, value TEXT, updated TEXT, UNIQUE(case_id, key));
+        CREATE TABLE IF NOT EXISTS custody(
+            id INTEGER PRIMARY KEY, case_id INTEGER, ts TEXT, from_who TEXT, to_who TEXT, what TEXT,
+            method TEXT, digest TEXT DEFAULT '', note TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS ai_log(
+            id INTEGER PRIMARY KEY, case_id INTEGER, ts TEXT, provider TEXT, model TEXT, purpose TEXT,
+            prompt_sha TEXT, prompt_chars INTEGER, output_sha TEXT, output_chars INTEGER, reviewed INTEGER DEFAULT 0);
         """)
         # миграция схемы 1.x -> 2.x: новые поля источников
         have = {r[1] for r in self.db.execute("PRAGMA table_info(sources)")}
         for name, decl in (("kind", "TEXT DEFAULT 'web'"), ("tool", "TEXT DEFAULT ''"),
                            ("query", "TEXT DEFAULT ''"), ("parent_id", "INTEGER"),
                            ("ctype", "TEXT DEFAULT 'text/html'"), ("found_on", "INTEGER"),
-                           ("textsig", "TEXT DEFAULT ''")):
+                           ("textsig", "TEXT DEFAULT ''"), ("ctx", "TEXT DEFAULT ''")):
             if name not in have:
                 self.db.executescript(f"ALTER TABLE sources ADD COLUMN {name} {decl}")
         # 3.0: «logo@2x.png» и подобные — не email, а файл (UNIQUE не нарушается: тип новый)
@@ -658,9 +682,9 @@ class Store:
                 rel = p["reliability"] if p else 3
             cur = self.db.execute(
                 "INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,"
-                "reliability,kind,parent_id,ctype,found_on) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "reliability,kind,parent_id,ctype,found_on,ctx) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (case_id, url, final, fetched, status_s, title, digest, size, snap, rel,
-                 "web", parent_id, "text/html", found_on))
+                 "web", parent_id, "text/html", found_on, json.dumps(collection_context(), ensure_ascii=False)))
             sid = cur.lastrowid
             self._link_entities(case_id, sid, ents)
             self.db.commit()
@@ -775,9 +799,10 @@ class Store:
         with self.lock:
             cur = self.db.execute(
                 "INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,"
-                "kind,tool,query,ctype) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "kind,tool,query,ctype,ctx) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (case_id, url, url, payload["collected"], "OK tool", title or f"{tool}: {query}",
-                 digest, len(raw), snap, "tool", tool, str(query), "application/json"))
+                 digest, len(raw), snap, "tool", tool, str(query), "application/json",
+                 json.dumps(collection_context(), ensure_ascii=False)))
             sid = cur.lastrowid
             self._link_entities(case_id, sid, ents)
             self.db.commit()
@@ -920,6 +945,55 @@ class Store:
 
     # --- цепочка расследования: шаги «что нашли → где → куда это привело»
     CHAIN_KINDS = ("entity", "source", "tool", "note", "reasoning", "conclusion")
+
+    # --- 3.5: настройки кейса, журнал передачи, журнал ИИ
+    def kv_get(self, case_id, key, default=None):
+        with self.lock:
+            r = self.db.execute("SELECT value FROM kv WHERE case_id=? AND key=?", (case_id, key)).fetchone()
+        return json.loads(r["value"]) if r else default
+
+    def kv_set(self, case_id, key, value):
+        with self.lock:
+            self.db.execute("INSERT INTO kv(case_id,key,value,updated) VALUES(?,?,?,?) "
+                            "ON CONFLICT(case_id,key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
+                            (case_id, key, json.dumps(value, ensure_ascii=False), now_iso()))
+            self.db.commit()
+
+    def custody_add(self, case_id, from_who, to_who, what, method, digest="", note=""):
+        vals = [str(x or "").strip()[:500] for x in (from_who, to_who, what, method, digest, note)]
+        if not (vals[0] and vals[1] and vals[2]):
+            raise ValueError("Укажите, кто передал, кому и что")
+        with self.lock:
+            cid = self.db.execute("INSERT INTO custody(case_id,ts,from_who,to_who,what,method,digest,note) "
+                                  "VALUES(?,?,?,?,?,?,?,?)", (case_id, now_iso(), *vals)).lastrowid
+            self.db.commit()
+            self.audit("custody_transfer", f"case={case_id} {vals[0]} → {vals[1]}: {vals[2]} ({vals[3]}) sha256={vals[4] or '-'}")
+        return cid
+
+    def custody(self, case_id):
+        with self.lock:
+            return [dict(r) for r in self.db.execute("SELECT * FROM custody WHERE case_id=? ORDER BY id", (case_id,))]
+
+    def ai_log_add(self, case_id, provider, model, purpose, prompt, output):
+        p, o = (prompt or "").encode("utf-8"), (output or "").encode("utf-8")
+        with self.lock:
+            lid = self.db.execute(
+                "INSERT INTO ai_log(case_id,ts,provider,model,purpose,prompt_sha,prompt_chars,output_sha,output_chars) "
+                "VALUES(?,?,?,?,?,?,?,?,?)", (case_id, now_iso(), provider, model, purpose,
+                                              hashlib.sha256(p).hexdigest(), len(prompt or ""),
+                                              hashlib.sha256(o).hexdigest(), len(output or ""))).lastrowid
+            self.db.commit()
+            self.audit("ai_used", f"case={case_id} {provider}/{model} {purpose}")
+        return lid
+
+    def ai_log_review(self, lid, reviewed=True):
+        with self.lock:
+            self.db.execute("UPDATE ai_log SET reviewed=? WHERE id=?", (1 if reviewed else 0, lid))
+            self.db.commit()
+
+    def ai_logs(self, case_id):
+        with self.lock:
+            return [dict(r) for r in self.db.execute("SELECT * FROM ai_log WHERE case_id=? ORDER BY id", (case_id,))]
 
     def chain(self, case_id):
         with self.lock:
@@ -1894,9 +1968,9 @@ def chain_report_html(steps):
     return "<h2>Цепочка расследования</h2>" + branch(None)
 
 
-def build_report(store, case):
+def build_report(store, case, extra_html=""):
     srcs, ents = store.sources(case["id"]), store.entities(case["id"])
-    chain_html = chain_report_html(store.chain(case["id"]))
+    chain_html = extra_html + chain_report_html(store.chain(case["id"]))
     ent_by_id = {x["id"]: x for x in ents}
     src_by_id = {x["id"]: x for x in srcs}
     dropped = [m for m in store.marks(case["id"]) if m["status"] == "discarded"]

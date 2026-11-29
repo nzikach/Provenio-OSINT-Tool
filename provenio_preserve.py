@@ -399,7 +399,7 @@ class _WS:
             pass
 
 
-def capture_full(url, exe, pdf=False, width=1366, max_h=16000, timeout=45, proxy=""):
+def capture_full(url, exe, pdf=False, width=1366, max_h=16000, timeout=45, proxy="", shot=True):
     """Снимок ВСЕЙ страницы (с прокруткой) через DevTools: [(вид, байты, расширение, заметка)]."""
     work = tempfile.mkdtemp(prefix="provenio_full_")
     prof = os.path.join(work, "profile")
@@ -442,6 +442,10 @@ def capture_full(url, exe, pdf=False, width=1366, max_h=16000, timeout=45, proxy
         m = ws.call("Page.getLayoutMetrics")
         cs = m.get("cssContentSize") or m.get("contentSize") or {}
         h = int(min(max(900, cs.get("height") or 900), max_h))
+        name = os.path.basename(exe)
+        if not shot:
+            r = ws.call("Page.printToPDF", printBackground=True)
+            return [("pdf", base64.b64decode(r["data"]), "pdf", name + " headless")]
         ws.call("Emulation.setDeviceMetricsOverride", width=width, height=h, deviceScaleFactor=1, mobile=False)
         time.sleep(0.6)
         shot = ws.call("Page.captureScreenshot", format="png", captureBeyondViewport=True,

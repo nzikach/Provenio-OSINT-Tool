@@ -33,9 +33,11 @@ import provenio_auth as A   # 2.2: локальная учётная запис�
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_lan as LANM  # 2.6: интерфейс на телефоне через домашнюю сеть
+import provenio_report as RP  # 3.5: Berkeley Protocol, журнал передачи и ИИ, DOCX/PDF, скрытие данных, презентация
 import provenio_preserve as PR  # 3.5: живы ли источники, внешние архивы, WARC, видео, вся страница
 import provenio_unique as UQ  # 2.5: якоря OpenTimestamps, свидетель, атрибуция, геопазл, самоаудит, ритм жизни
 import hashlib
+import html
 
 # Консоль Windows бывает в cp1252: кириллица в print() не должна ронять программу.
 for _stream in (sys.stdout, sys.stderr):
@@ -86,7 +88,7 @@ def state(cid):
             if s.get("parent_id"):
                 children[s["parent_id"]] = children.get(s["parent_id"], 0) + 1
         keys = ("id", "url", "title", "fetched", "status", "size", "sha256", "snapshot", "reliability",
-                "note", "kind", "tool", "query", "parent_id", "found_on")
+                "note", "kind", "tool", "query", "parent_id", "found_on", "ctx")
         atts = S.attachments(cid)
         inter = {(x["type"], x["value"]): [c["name"] for c in x["cases"] if c["id"] != cid]
                  for x in S.intersections(cid)}
@@ -475,6 +477,37 @@ def unique_api(path, q, body):
                              note=f"{r['verdict'] or ''} {r['similarity'] if r['similarity'] is not None else ''}%")
             return r
         return start_custom("witness", src["url"], work, saveable=False)
+    if path == "berkeley":
+        cid = int(body.get("case") or qv("case"))
+        if body.get("key"):
+            m = S.kv_get(cid, "berkeley", {}) or {}
+            v = body.get("value")
+            if v in (None, "auto"):
+                m.pop(str(body["key"]), None)
+            else:
+                m[str(body["key"])] = v if v == "na" else bool(v)
+            S.kv_set(cid, "berkeley", m)
+            S.audit("berkeley_mark", f"case={cid} {body['key']}={v}")
+        return RP.berkeley(S, cid)
+    if path == "custody":
+        cid = int(body.get("case") or qv("case"))
+        if body.get("to"):
+            S.custody_add(cid, body.get("from"), body.get("to"), body.get("what"), body.get("method"),
+                          body.get("digest"), body.get("note"))
+        return S.custody(cid)
+    if path == "ai_log":
+        cid = int(body.get("case") or qv("case"))
+        if body.get("id"):
+            S.ai_log_review(int(body["id"]), bool(body.get("reviewed", True)))
+        return S.ai_logs(cid)
+    if path == "redact_shot":
+        sid = int(body["id"])
+        data = base64.b64decode(body["data"])
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) > 40_000_000:
+            raise ValueError("Ожидается PNG до 40 МБ")
+        fname = S.add_attachment(sid, "redacted", data, "png",
+                                 note=f"скрыто областей: {int(body.get('boxes') or 0)}; оригинал sha256 {str(body.get('orig') or '')[:64]}")
+        return {"file": fname}
     if path == "ach":
         cid = int(body.get("case") or qv("case"))
         if body.get("data") is not None:
@@ -782,8 +815,12 @@ def api(path, q, body):
         cid = int(body["case"])
         c = S.case(cid)
         st = P.load_settings()
-        return start_custom("ai_summary", c["name"], lambda job: (job.note("Claude анализирует кейс…"), X.ai_summary(
-            S, c, st["keys"].get("anthropic"), st.get("ai_model") or "claude-opus-5-5", st.get("proxy")))[1])
+        def work(job):
+            job.note("Claude анализирует кейс…")
+            r = X.ai_summary(S, c, st["keys"].get("anthropic"), st.get("ai_model") or "claude-opus-5-5", st.get("proxy"))
+            S.ai_log_add(cid, "Anthropic", r.get("model") or "", "Сводка кейса", X.ai_case_payload(S, c), r.get("summary") or "")
+            return r
+        return start_custom("ai_summary", c["name"], work)
     if path == "globe":
         layer = qv("layer")
         if layer == "flights":
@@ -865,7 +902,8 @@ def api(path, q, body):
     if path == "perf":     # локальный замер плавности интерфейса → журнал (никуда не отправляется)
         print(f"[{time.strftime('%H:%M:%S')}] замер интерфейса: " + json.dumps(body, ensure_ascii=False)[:1500], flush=True)
         return {}
-    if path in ("anchors", "anchor", "anchor_check", "witness", "ach", "geopuzzle_features", "geopuzzle"):
+    if path in ("anchors", "anchor", "anchor_check", "witness", "ach", "geopuzzle_features", "geopuzzle",
+                "berkeley", "custody", "ai_log", "redact_shot"):
         return unique_api(path, q, body)
     if path == "info":
         return {"version": P.APP_VERSION, "data_dir": P.DATA_DIR, "frozen": P.FROZEN, "portable": P.PORTABLE,
@@ -960,9 +998,22 @@ def download(kind, cid):
     if not c:
         raise KeyError("Кейс не найден")
     safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in c["name"])[:40] or "case"
-    if kind == "report":
-        S.audit("report_exported", c["name"])
-        return P.build_report(S, c).encode("utf-8"), "text/html; charset=utf-8", f"provenio_{safe}.html"
+    if kind in ("report", "report_redacted"):
+        red = kind == "report_redacted"
+        S.audit("report_exported", c["name"] + (" (персональные данные скрыты)" if red else ""))
+        return RP.full_report(S, c, red).encode("utf-8"), "text/html; charset=utf-8", \
+            f"provenio_{safe}{'_redacted' if red else ''}.html"
+    if kind in ("docx", "docx_brief", "docx_redacted"):
+        return RP.build_docx(S, c, brief=kind == "docx_brief", redact=kind == "docx_redacted"), \
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document", f"provenio_{safe}{kind[4:]}.docx"
+    if kind in ("pdf", "pdf_redacted"):
+        return RP.build_pdf(S, c, redact=kind == "pdf_redacted"), "application/pdf", f"provenio_{safe}{kind[3:]}.pdf"
+    if kind == "slides":
+        try:
+            return RP.build_slides(S, c), "text/html; charset=utf-8", f"provenio_{safe}_slides.html"
+        except ValueError as e:
+            return (f'<!doctype html><meta charset="utf-8"><body style="background:#0b0b0c;color:#ededed;font:16px system-ui;'
+                    f'padding:10vh 9vw">{html.escape(str(e))}</body>').encode(), "text/html; charset=utf-8", "slides.html"
     if kind == "json":
         S.audit("case_exported", f"{c['name']} json")
         data = json.dumps(P.export_case(S, c), ensure_ascii=False, indent=2, default=str).encode("utf-8")
@@ -1657,6 +1708,11 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
 .sev{font-weight:600;font-size:11px;padding:1px 6px;border-radius:4px;border:1px solid currentColor}
 .sev.c{color:var(--bad)}.sev.h{color:#ff9f6b}.sev.m{color:var(--warn)}.sev.i{color:var(--mu)}
 table.t{width:100%;border-collapse:collapse;font-size:12px}
+.bkrow{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line)}
+.bkrow select{flex:none;max-width:170px}.bkst{flex:none;width:16px;text-align:center;color:var(--mu)}
+.bkrow.done .bkst{color:var(--fg)}.bkrow.na{opacity:.6}
+.cform{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}.cform #cud,.cform #cuw{grid-column:1/-1}
+@media(max-width:640px){.cform{grid-template-columns:1fr}}
 table.t td,table.t th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 table.t th{color:var(--mu);font-weight:600}
 .batch textarea{min-height:90px;font:12px var(--mono)}
@@ -2071,7 +2127,7 @@ $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPro
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
-  ["Матрица гипотез",openAch],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
+  ["Матрица гипотез",openAch],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -2139,6 +2195,7 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
   </dl></div>
   ${ents.length?`<div class="dsec"><div class="cap" style="padding:0 0 6px">Найдено в источнике</div>${ents.map(e=>`<span class="tagx" title="${esc(e.value)}"><em>${esc(TL[e.type]||e.type)}</em>${esc(e.value)}</span>`).join("")}</div>`:""}
   ${s.copy_of?`<div class="dsec"><div class="flag warn">Текст почти совпадает с источником #${s.copy_of} (сходство ${s.copy_sim}%). Для достоверности они считаются одним источником.</div></div>`:""}
+  ${ctxOf(s)?`<div class="dsec"><div class="cap" style="padding:0 0 6px">Условия сбора</div><dl class="kv2">${Object.entries(ctxOf(s)).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>`:""}
   <div class="dsec"><div class="cap" style="padding:0 0 6px">Метка</div>${markBar("source",s.id)}</div>
   <div class="dsec"><div class="cap" style="padding:0 0 6px">Надёжность источника</div>
    <div class="seg" data-id="${s.id}">${[1,2,3,4,5].map(n=>`<button data-r="${n}" class="${n<=s.reliability?"on":""}" aria-label="Надёжность ${n}">${n}</button>`).join("")}</div>
@@ -2147,6 +2204,7 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
   ${s.snapshot?`<a class="ghost" target="_blank" href="/snapshot/${encodeURIComponent(s.snapshot)}?t=${T}">${tool?"JSON":"Снимок"}</a>`:""}
   ${(s.att||[]).map(a=>`<a class="ghost" target="_blank" title="SHA-256 ${esc(a.sha256)}" href="/snapshot/${encodeURIComponent(a.file)}?t=${T}">${ATL[a.kind]||a.kind}</a>`).join("")}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="screenshot")?`<button class="ghost cap" data-id="${s.id}">Снять экран</button>`:""}
+  ${shot?`<button class="ghost rdx" data-id="${s.id}" title="Закрасить лица, номера и имена — оригинал сохранится">Скрыть фрагменты</button>`:""}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="video")?`<button class="ghost vid" data-id="${s.id}" title="Скачать видео со страницы и сохранить как доказательство">Сохранить видео</button>`:""}
   ${!tool?`<button class="ghost xarc" data-id="${s.id}" title="Internet Archive и archive.today">Внешние архивы</button>`:""}
   ${!tool&&ok?`<button class="ghost exp" data-id="${s.id}">Обойти ссылки</button>`:""}
@@ -2170,6 +2228,7 @@ $("#p-src").onclick=async e=>{
  if(b.classList.contains("cap")){b.classList.add("loading");try{const r=await api("capture",{id:b.dataset.id});const f=await waitJob(r.id);
   toast(f.state==="done"&&f.result.added?"Скриншот сохранён как доказательство":"Не удалось снять экран: "+(f.error||"браузер не ответил"),f.state==="done"&&f.result.added?"ok":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("exp")){openExpand(+b.dataset.id);return}
+ if(b.classList.contains("rdx")){const s=st.sources.find(x=>x.id===+b.dataset.id),sh=(s.att||[]).find(a=>a.kind==="screenshot");if(sh)openRedact(s.id,sh.file,sh.sha256);return}
  if(b.classList.contains("vid")){b.classList.add("loading");try{const r=await api("save_video",{id:b.dataset.id});const f=await waitJob(r.id);
   const ok_=f.state==="done"&&f.result["Сохранено"].length;modal(ok_?"Видео сохранено":"Видео не сохранено",fmtAny(f.result||{"Ошибка":f.error}))}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("xarc")){const s=st.sources.find(x=>x.id===+b.dataset.id);b.classList.add("loading");
@@ -2897,7 +2956,10 @@ $("#ver").onclick=async()=>{if(!cur)return;await refresh();const i=st.integrity;
 function dl(kind){if(!cur)return;const a=document.createElement("a");a.href=`/download/${kind}?case=${cur.id}&t=${T}`;
  if(kind==="report")a.target="_blank";else a.download="";document.body.append(a);a.click();a.remove();setTimeout(refresh,800)}
 $("#rep").onclick=e=>{e.stopPropagation();if(!cur)return toast("Сначала выберите кейс","bad");const r=e.currentTarget.getBoundingClientRect();
- showMenu(Math.max(8,r.right-300),r.bottom+6,[["Экспорт кейса",null],["Отчёт HTML (откроется в браузере)",()=>dl("report")],["Пакет доказательств ZIP",()=>dl("evidence")],["Веб-архив WARC (ReplayWeb.page, pywb)",()=>dl("warc")],["Проверяемый отчёт HTML (сам себя проверяет)",()=>dl("verify")],["Якоря в блокчейне…",openAnchors],
+ showMenu(Math.max(8,r.right-300),r.bottom+6,[["Экспорт кейса",null],["Отчёт HTML (откроется в браузере)",()=>dl("report")],["Пакет доказательств ZIP",()=>dl("evidence")],["Веб-архив WARC (ReplayWeb.page, pywb)",()=>dl("warc")],
+  ["Отчёт Word (полный)",()=>dl("docx")],["Справка Word (кратко)",()=>dl("docx_brief")],["Отчёт PDF",()=>dl("pdf")],
+  ["Отчёт без персональных данных: HTML",()=>dl("report_redacted")],["Без персональных данных: Word",()=>dl("docx_redacted")],["Без персональных данных: PDF",()=>dl("pdf_redacted")],
+  ["Презентация цепочки (по шагам)",()=>window.open(`/download/slides?case=${cur.id}&t=${T}`,"_blank")],["Проверяемый отчёт HTML (сам себя проверяет)",()=>dl("verify")],["Якоря в блокчейне…",openAnchors],
   ["Весь кейс JSON",()=>dl("json")],["Сущности CSV (Excel)",()=>dl("csv")],["Граф связей",null],
   ["GEXF — для Gephi",()=>dl("gexf")],["GraphML — yEd, Gephi, Cytoscape",()=>dl("graphml")],["Таблица связей CSV — Maltego",()=>dl("edges")],
   ["Картинка графа PNG",exportPng]])};
@@ -3065,7 +3127,47 @@ async function openContradictions(){if(!cur)return toast("Сначала выб�
   const c=e.target.closest("[data-cc]");if(c){const x=r[+c.dataset.cc];closeModal();chainFrom({kind:"conclusion",title:x["Что не сходится"].slice(0,290),note:x["Пояснение"]})}}}
 
 /* =================== 3.5: СОХРАНЕНИЕ ДОКАЗАТЕЛЬСТВ =================== */
-const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео"};
+const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео",redacted:"Скриншот (скрыто)"};
+function ctxOf(s){try{return s.ctx?JSON.parse(s.ctx):null}catch(_){return null}}
+const BKS={done:"выполнено",todo:"не выполнено",na:"не применимо"};
+async function openBerkeley(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Berkeley Protocol",`<div class="hint">Чек-лист по Берклийскому протоколу (ООН, 2022) для расследований по открытым источникам. Большинство пунктов Provenio проверяет сам по данным кейса; любой пункт можно отметить вручную.</div><div id="bkb"></div>`);
+ async function draw(r){r=r||await api("berkeley?case="+cur.id);const box=b.querySelector("#bkb");if(!box)return;
+  box.innerHTML=`<div class="row" style="gap:12px;margin:10px 0"><b>${r.done} из ${r.total}</b><span class="mu">${r.percent}%</span><div class="pbar" style="flex:1;height:4px;background:var(--line)"><i style="display:block;height:100%;width:${r.percent}%;background:var(--fg)"></i></div></div>`+
+  r.sections.map(s_=>`<div class="cap" style="padding:10px 0 4px">${esc(s_.section)}</div>`+s_.items.map(it=>`<div class="bkrow ${it.state}">
+   <span class="bkst" aria-hidden="true">${it.state==="done"?"✓":it.state==="na"?"–":"·"}</span><div class="grow"><div>${esc(it.text)}</div><div class="mu" style="font-size:12px">${esc(it.manual==null?it.hint:"отмечено вручную")}</div></div>
+   <select data-bk="${it.key}" aria-label="Статус: ${esc(it.text)}"><option value="auto" ${it.manual==null?"selected":""}>${it.auto==null?"не отмечено":"авто: "+(it.auto?"да":"нет")}</option><option value="1" ${it.manual===true?"selected":""}>выполнено</option><option value="0" ${it.manual===false?"selected":""}>не выполнено</option><option value="na" ${it.manual==="na"?"selected":""}>не применимо</option></select></div>`).join("")).join("")}
+ b.onchange=async e=>{const s_=e.target.closest("[data-bk]");if(!s_)return;const v=s_.value;
+  draw(await api("berkeley",{case:cur.id,key:s_.dataset.bk,value:v==="auto"?null:v==="na"?"na":v==="1"}))};draw()}
+async function openCustody(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Журнал передачи доказательств",`<div class="hint">Кто, кому, когда и как передал материалы кейса. Каждая запись попадает в журнал аудита с хэш-цепочкой и в отчёт.</div>
+  <div class="cform"><input id="cuf" placeholder="Кто передал" aria-label="Кто передал"><input id="cut" placeholder="Кому" aria-label="Кому">
+  <input id="cuw" placeholder="Что: пакет доказательств, отчёт, флешка…" aria-label="Что передано"><input id="cum" placeholder="Способ: лично, почта, облако" aria-label="Способ">
+  <input id="cud" placeholder="SHA-256 переданного файла (необязательно)" class="mono" aria-label="SHA-256"><button id="cua">Записать передачу</button></div><div id="cul"></div>`);
+ async function draw(l){l=l||await api("custody?case="+cur.id);const box=b.querySelector("#cul");if(!box)return;
+  box.innerHTML=l.length?`<table class="t"><tr><th>Когда</th><th>Кто</th><th>Кому</th><th>Что</th><th>Способ</th><th>SHA-256</th></tr>${l.map(c=>`<tr><td>${esc(c.ts)}</td><td>${esc(c.from_who)}</td><td>${esc(c.to_who)}</td><td>${esc(c.what)}</td><td>${esc(c.method)}</td><td class="mono" style="word-break:break-all">${esc(c.digest||"—")}</td></tr>`).join("")}</table>`:'<div class="empty" style="padding:20px">Передач пока не было</div>'}
+ b.querySelector("#cua").onclick=async()=>{const g=id=>b.querySelector(id).value.trim();
+  try{draw(await api("custody",{case:cur.id,from:g("#cuf"),to:g("#cut"),what:g("#cuw"),method:g("#cum"),digest:g("#cud")}));["#cut","#cuw","#cud"].forEach(i=>b.querySelector(i).value="");toast("Передача записана","ok")}catch(x){toast(x.message,"bad")}};draw()}
+async function openAiLog(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Журнал использования ИИ",`<div class="hint">Каждый запрос к языковой модели: когда, какая модель, зачем, хэши запроса и ответа. Отметьте, что вывод проверил человек — это требование Berkeley Protocol и большинства редакций.</div><div id="ail"></div>`);
+ async function draw(l){l=l||await api("ai_log?case="+cur.id);const box=b.querySelector("#ail");if(!box)return;
+  box.innerHTML=l.length?`<table class="t"><tr><th>Когда</th><th>Модель</th><th>Зачем</th><th>Запрос</th><th>Ответ</th><th>Проверено</th></tr>${l.map(x=>`<tr><td>${esc(x.ts)}</td><td>${esc(x.provider)} / ${esc(x.model)}</td><td>${esc(x.purpose)}</td><td class="mono">${esc(x.prompt_sha.slice(0,16))}… · ${x.prompt_chars}</td><td class="mono">${esc(x.output_sha.slice(0,16))}… · ${x.output_chars}</td><td><input type="checkbox" data-ai="${x.id}" ${x.reviewed?"checked":""} aria-label="Проверено человеком"></td></tr>`).join("")}</table>`:'<div class="empty" style="padding:20px">ИИ в этом кейсе не использовался</div>'}
+ b.onchange=async e=>{const c=e.target.closest("[data-ai]");if(c)draw(await api("ai_log",{case:cur.id,id:+c.dataset.ai,reviewed:c.checked}))};draw()}
+function openRedact(sid,file,sha){
+ const b=modal("Скрыть фрагменты скриншота",`<div class="hint">Обведите мышью лица, номера, имена посторонних людей. Оригинал не меняется: сохранится отдельная копия со своим хэшем.</div>
+  <div class="row" style="margin:8px 0;gap:8px"><button class="ghost" id="rdu">Отменить последнюю</button><button id="rds">Сохранить копию</button><span class="mu" id="rdn">Областей: 0</span></div>
+  <div style="max-height:62vh;overflow:auto;border:1px solid var(--line)"><canvas id="rdc" style="display:block;max-width:100%;cursor:crosshair;touch-action:none" aria-label="Скриншот: обведите области для скрытия"></canvas></div>`);
+ const img=new Image(),boxes=[],c=b.querySelector("#rdc"),g=c.getContext("2d");let drag=null;
+ const draw=()=>{g.drawImage(img,0,0);g.fillStyle="#000";boxes.forEach(r=>g.fillRect(r[0],r[1],r[2],r[3]));
+  if(drag){g.strokeStyle="#fff";g.lineWidth=Math.max(2,c.width/600);g.strokeRect(drag[0],drag[1],drag[2],drag[3])}const n=b.querySelector("#rdn");if(n)n.textContent="Областей: "+boxes.length};
+ img.onload=()=>{c.width=img.naturalWidth;c.height=img.naturalHeight;draw()};img.src=`/snapshot/${encodeURIComponent(file)}?t=${T}`;
+ const pt=e=>{const r=c.getBoundingClientRect();return[(e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height]};
+ c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);const p=pt(e);drag=[p[0],p[1],0,0]};
+ c.onpointermove=e=>{if(!drag)return;const p=pt(e);drag[2]=p[0]-drag[0];drag[3]=p[1]-drag[1];draw()};
+ c.onpointerup=()=>{if(drag&&Math.abs(drag[2])>4&&Math.abs(drag[3])>4){const[a,y,w,h]=drag;boxes.push([Math.min(a,a+w),Math.min(y,y+h),Math.abs(w),Math.abs(h)])}drag=null;draw()};
+ b.querySelector("#rdu").onclick=()=>{boxes.pop();draw()};
+ b.querySelector("#rds").onclick=async()=>{if(!boxes.length)return toast("Обведите хотя бы одну область","bad");drag=null;draw();
+  try{await api("redact_shot",{id:sid,data:c.toDataURL("image/png").split(",")[1],boxes:boxes.length,orig:sha});closeModal();toast("Сохранена копия со скрытыми областями","ok");refresh()}catch(x){toast(x.message,"bad")}}}
 async function openAlive(){if(!cur)return toast("Сначала выберите кейс","bad");
  const b=modal("Живы ли источники",`<div class="hint">Provenio заново открывает каждую сохранённую страницу и сравнивает с копией в кейсе. Исчезнувшие страницы — повод сослаться на копию и внешние архивы.</div><div id="alv" class="pmsg">Проверяю…</div>`);
  let r;try{const j=await api("alive",{case:cur.id});const f=await waitJob(j.id,s_=>{const m=$("#alv");if(m)m.textContent=s_.msg||"Проверяю…"});
