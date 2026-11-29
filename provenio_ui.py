@@ -33,6 +33,7 @@ import provenio_auth as A   # 2.2: локальная учётная запис�
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_lan as LANM  # 2.6: интерфейс на телефоне через домашнюю сеть
+import provenio_corp as CO  # 3.5: санкции, Offshore Leaks, реестры компаний, крипта, камеры, OSM
 import provenio_opsec as OP  # 3.5: транслитерация, язык, перевод, анонимность, легенды
 import provenio_analysis as AN  # 3.5: вес выводов, ICD 203, стилометрия, ритм двух аккаунтов, искажения
 import provenio_media as MD  # 3.5: признаки ИИ, Sentinel-2, первое появление, горизонт, карточка 5W
@@ -1748,20 +1749,22 @@ body.gentle img:not(.reveal),body.gentle video:not(.reveal){filter:blur(18px) gr
 body.gentle .nogentle img,body.gentle .auth img{filter:none}
 .brk{position:fixed;right:18px;bottom:18px;z-index:90;max-width:340px;background:var(--bg2);border:1px solid var(--line2);padding:14px 16px;box-shadow:0 8px 30px rgba(0,0,0,.4)}
 .pup{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}
-.tlsw{display:flex;gap:6px;margin:0 0 12px -24px}.tlsw .on{border-color:var(--fg);color:var(--fg)}
+.ownv{display:block;width:100%;height:auto;margin:6px 0 10px}.ownv .ow-l{stroke:var(--line2)}.ownv .ow-n{fill:var(--tx);font-size:12px;font-weight:600}
+.ownv .ow-r{fill:var(--mu);font-size:10px}.ownv .ow-c{fill:var(--bg2);stroke:var(--tx)}.ownv .ow-cn{fill:var(--tx);font-size:12px;font-weight:600}
+.tlsw{display:flex;gap:6px;margin:0 0 12px -24px}.tlsw .on{border-color:var(--tx);color:var(--tx)}
 .tl.lanesmode{padding-left:0}.tl.lanesmode::before{display:none}.tl.lanesmode .tlsw,.tl.lanesmode .ctrbox{margin-left:0!important}.lanes{overflow:hidden}.lanes svg{display:block;width:100%;height:auto}.lanes .ln{fill:var(--mu);font-size:11px}.lanes .lg{stroke:var(--line)}
-.lanes .lx{stroke:var(--line);stroke-dasharray:2 4}.lanes .lt{fill:var(--mu);font-size:10px}.lanes .ld{fill:var(--fg)}.lanes .ld.tool{fill:var(--bg);stroke:var(--fg);stroke-width:1.5}
+.lanes .lx{stroke:var(--line);stroke-dasharray:2 4}.lanes .lt{fill:var(--mu);font-size:10px}.lanes .ld{fill:var(--tx)}.lanes .ld.tool{fill:var(--bg);stroke:var(--tx);stroke-width:1.5}
 .cwt{margin:8px 0 4px;padding-top:8px;border-top:1px solid var(--line)}.cwrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.cwrow select{max-width:220px}
-.cwb{font-weight:600;font-size:12px;padding:2px 8px;border:1px solid var(--line2)}.cwb.strong{border-color:var(--fg)}.cwb.weak{border-style:dashed;color:var(--mu)}
+.cwb{font-weight:600;font-size:12px;padding:2px 8px;border:1px solid var(--line2)}.cwb.strong{border-color:var(--tx)}.cwb.weak{border-style:dashed;color:var(--mu)}
 .cww{font-size:12px;color:var(--mu);margin-top:4px}
 .bsrow{display:flex;gap:12px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}.bsrow input{margin-top:6px}.bsrow select{flex:none;max-width:150px}
 .w5{display:grid;grid-template-columns:150px 150px 1fr;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
 .satg,.pcg{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}.satc img,.pcg img{display:block;width:100%;max-height:320px;object-fit:contain;border:1px solid var(--line);background:#000}
-.hzn{display:block;width:100%;height:auto;margin:8px 0}.hzn .hzf{fill:var(--fg);fill-opacity:.18;stroke:var(--fg);stroke-width:1.2}.hzn .hz0{stroke:var(--mu);stroke-dasharray:3 4}.hzn text{fill:var(--mu);font-size:11px}
+.hzn{display:block;width:100%;height:auto;margin:8px 0}.hzn .hzf{fill:var(--tx);fill-opacity:.18;stroke:var(--tx);stroke-width:1.2}.hzn .hz0{stroke:var(--mu);stroke-dasharray:3 4}.hzn text{fill:var(--mu);font-size:11px}
 @media(max-width:640px){.w5,.satg,.pcg{grid-template-columns:1fr}}
 .bkrow{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line)}
 .bkrow select{flex:none;max-width:170px}.bkst{flex:none;width:16px;text-align:center;color:var(--mu)}
-.bkrow.done .bkst{color:var(--fg)}.bkrow.na{opacity:.6}
+.bkrow.done .bkst{color:var(--tx)}.bkrow.na{opacity:.6}
 .cform{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}.cform #cud,.cform #cuw{grid-column:1/-1}
 @media(max-width:640px){.cform{grid-template-columns:1fr}}
 table.t td,table.t th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
@@ -2582,6 +2585,14 @@ const TOOLS=[
  {id:"evidence_verify",cat:"Файлы и медиа",tn:"Проверка пакета доказательств",td:"Выберите ZIP, выгруженный из Provenio: хэши файлов и цепочка аудита будут пересчитаны",ph:"выберите ZIP-файл →",file:1,fileOnly:1,accept:".zip"},
  {id:"github",cat:"OSINT: люди",tn:"GitHub-разведка",td:"Профиль, организации, языки, email из публичных коммитов, SSH-ключи",ph:"username"},
  {id:"telegram",cat:"OSINT: люди",tn:"Telegram-канал",td:"Публичный канал: описание, подписчики, последние посты, упоминания и ссылки",ph:"@channel или t.me/channel"},
+ {id:"sanctions",cat:"Деньги и компании",tn:"Санкции и ЛПВ",td:"Списки OFAC (США) и Совбеза ООН — локально, без ключа; с ключом OpenSanctions — 300+ списков и политически значимые лица. Русские имена ищутся и латиницей",ph:"Имя Фамилия или компания"},
+ {id:"offshore_leaks",cat:"Деньги и компании",tn:"Offshore Leaks (ICIJ)",td:"Панамское досье, Paradise и Pandora Papers: офшорные компании, их директора, посредники и адреса",ph:"имя, компания или адрес"},
+ {id:"company_uk",cat:"Деньги и компании",tn:"Компания в реестре Великобритании",td:"Companies House: руководители, бенефициары, граф владения, номинальные директора, «массовый» адрес. Бесплатный ключ",ph:"название или номер компании"},
+ {id:"opencorporates",cat:"Деньги и компании",tn:"OpenCorporates",td:"Компании в 140+ реестрах мира: страна, номер, статус, адрес. Нужен ключ",ph:"название компании"},
+ {id:"crypto_trace",cat:"Деньги и компании",tn:"Следы денег: BTC и ETH",td:"Баланс, период, главные отправители и получатели, адреса того же владельца по общим входам. Без ключей",ph:"bc1… / 1… / 3… / 0x…"},
+ {id:"webcams",cat:"Файлы и медиа",tn:"Веб-камеры рядом",td:"Камеры возле точки с текущими снимками (Windy, бесплатный ключ) — сверить погоду и вид места",ph:"широта, долгота"},
+ {id:"street_photos",cat:"Файлы и медиа",tn:"Уличные фото с датами",td:"Mapillary (токен) и ссылки на KartaView, Street View, Яндекс Панорамы — как место выглядело в разные годы",ph:"широта, долгота"},
+ {id:"osm_history",cat:"Файлы и медиа",tn:"История объекта на карте",td:"Кто и когда менял объект OpenStreetMap: название, теги, контур. Координаты или way/123",ph:"48.8584, 2.2945 или way/5013364"},
  {id:"translit_world",cat:"OSINT: люди",tn:"Имя на всех алфавитах",td:"Написания имени по разным системам: паспорт, СМИ, немецкая и польская традиции, казахская латиница, грузинский, армянский, греческий, иврит, арабский, корейский, кана, китайские фамилии",ph:"Иван Щукин · ქეთევან · 김민준 · محمد"},
  {id:"lang_detect",cat:"OSINT: люди",tn:"Язык текста",td:"Определение языка без интернета: алфавит, особые буквы, служебные слова. Отличает русский, украинский, казахский, персидский и арабский",ph:"вставьте текст",area:1},
  {id:"translate",cat:"OSINT: люди",tn:"Перевод",td:"Через ваш сервис: DeepL, LibreTranslate или локальная модель Ollama. Начните с «en:», чтобы переводить на английский",ph:"текст на любом языке",area:1,wide:1},
@@ -2835,6 +2846,7 @@ function fmtTool(id,d,body){
  if(id==="magic")return magicView(d);
  if(id==="img_forensics")return forensicsView(d);
  if(id==="sat_compare")return satView(d);
+ if(id==="company_uk"&&d["Связи"])return ownView(d)+fmtAny(Object.fromEntries(Object.entries(d).filter(([k])=>k!=="Связи")));
  if(id==="horizon")return horizonView(d);
  if(id==="email_headers")return mailView(d);
  if(id==="ransomware")return ransomView(d);
@@ -3309,6 +3321,11 @@ async function openPhotoCheck(){
    <div class="cap" style="padding:14px 0 4px">Погода и солнце в момент съёмки</div>${fmtAny(wx)}
    <div class="cap" style="padding:14px 0 4px">Совпадения с картинками кейса: ${dup.length}</div>${dup.map(x=>`<div class="mu">${esc(x.label)} · ${esc(x.origin||"")}</div>`).join("")||'<div class="mu">нет</div>'}
    <div class="cap" style="padding:14px 0 4px">Первое появление</div><div class="mu">Загрузите снимок в <a href="https://tineye.com/" target="_blank" rel="noopener">TinEye</a> (сортировка по дате), <a href="https://lens.google.com/" target="_blank" rel="noopener">Google Lens</a> или <a href="https://yandex.ru/images/" target="_blank" rel="noopener">Яндекс Картинки</a>. Для картинки по адресу есть инструмент «Первое появление».</div>`}}
+function ownView(d){const L=d["Связи"]||[];if(!L.length)return "";const own=L.filter(x=>/^владелец/.test(x.role)),off=L.filter(x=>!/^владелец/.test(x.role));
+ const W=760,rowH=34,H=Math.max(160,Math.max(own.length,off.length)*rowH+60),cx=W/2,cy=H/2;
+ const col=(arr,x)=>arr.map((n,i)=>{const y=cy+(i-(arr.length-1)/2)*rowH;return `<line x1="${x<cx?x+150:x-150}" y1="${y}" x2="${x<cx?cx-90:cx+90}" y2="${cy}" class="ow-l"/><text x="${x}" y="${y-2}" text-anchor="${x<cx?"start":"end"}" class="ow-n">${esc(String(n.from).slice(0,34))}</text><text x="${x}" y="${y+11}" text-anchor="${x<cx?"start":"end"}" class="ow-r">${esc(String(n.role).slice(0,46))}</text>`}).join("");
+ return `<div class="cap" style="padding:4px 0">Граф владения: слева владельцы, справа руководители</div><svg viewBox="0 0 ${W} ${H}" class="ownv" role="img" aria-label="Граф владения компании">${col(own,8)}${col(off,W-8)}
+  <rect x="${cx-90}" y="${cy-18}" width="180" height="36" class="ow-c"/><text x="${cx}" y="${cy+4}" text-anchor="middle" class="ow-cn">${esc(String(d["Организация"]||"").slice(0,26))}</text></svg>`}
 function satView(d){const pv=(arr,t)=>{const s=(arr||[])[0];return `<div class="satc"><div class="cap">${t}</div>${s&&s.preview_b64?`<img src="data:image/jpeg;base64,${s.preview_b64}" alt="${t}: снимок Sentinel-2 от ${esc(s["Дата"])}">`:'<div class="empty" style="padding:20px">нет безоблачного снимка</div>'}${s?`<div class="mu" style="font-size:12px">${esc(s["Дата"])} · облачность ${s["Облачность, %"]}%</div>`:""}</div>`};
  const strip=a=>(a||[]).map(({preview_b64,...x})=>x);return `<div class="satg">${pv(d["До"],"До")}${pv(d["После"],"После")}</div>`+fmtAny({...d,"До":strip(d["До"]),"После":strip(d["После"])})}
 function horizonView(d){const P=d.profile||[],W=720,H=170;if(!P.length)return fmtAny(d);const vs=P.map(p=>p["Угол, °"]),mn=Math.min(-1,...vs),mx=Math.max(1,...vs),y=v=>(H-16-(v-mn)/(mx-mn)*(H-30)).toFixed(1);
@@ -3319,7 +3336,7 @@ const BKS={done:"выполнено",todo:"не выполнено",na:"не п�
 async function openBerkeley(){if(!cur)return toast("Сначала выберите кейс","bad");
  const b=modal("Berkeley Protocol",`<div class="hint">Чек-лист по Берклийскому протоколу (ООН, 2022) для расследований по открытым источникам. Большинство пунктов Provenio проверяет сам по данным кейса; любой пункт можно отметить вручную.</div><div id="bkb"></div>`);
  async function draw(r){r=r||await api("berkeley?case="+cur.id);const box=b.querySelector("#bkb");if(!box)return;
-  box.innerHTML=`<div class="row" style="gap:12px;margin:10px 0"><b>${r.done} из ${r.total}</b><span class="mu">${r.percent}%</span><div class="pbar" style="flex:1;height:4px;background:var(--line)"><i style="display:block;height:100%;width:${r.percent}%;background:var(--fg)"></i></div></div>`+
+  box.innerHTML=`<div class="row" style="gap:12px;margin:10px 0"><b>${r.done} из ${r.total}</b><span class="mu">${r.percent}%</span><div class="pbar" style="flex:1;height:4px;background:var(--line)"><i style="display:block;height:100%;width:${r.percent}%;background:var(--tx)"></i></div></div>`+
   r.sections.map(s_=>`<div class="cap" style="padding:10px 0 4px">${esc(s_.section)}</div>`+s_.items.map(it=>`<div class="bkrow ${it.state}">
    <span class="bkst" aria-hidden="true">${it.state==="done"?"✓":it.state==="na"?"–":"·"}</span><div class="grow"><div>${esc(it.text)}</div><div class="mu" style="font-size:12px">${esc(it.manual==null?it.hint:"отмечено вручную")}</div></div>
    <select data-bk="${it.key}" aria-label="Статус: ${esc(it.text)}"><option value="auto" ${it.manual==null?"selected":""}>${it.auto==null?"не отмечено":"авто: "+(it.auto?"да":"нет")}</option><option value="1" ${it.manual===true?"selected":""}>выполнено</option><option value="0" ${it.manual===false?"selected":""}>не выполнено</option><option value="na" ${it.manual==="na"?"selected":""}>не применимо</option></select></div>`).join("")).join("")}

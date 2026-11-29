@@ -1593,5 +1593,108 @@ class OpsecLangTests(unittest.TestCase):
         self.assertTrue(any("socks5h" in w for w in r["Предупреждения"]))
 
 
+class CorpMoneyTests(unittest.TestCase):
+    """3.5 (G): санкции, реестр компаний, крипта, история OSM."""
+
+    def test_sanctions_local_lists(self):
+        import provenio_corp as C
+        d = tempfile.mkdtemp()
+        old_dir, old_cache = C.LISTS_DIR, dict(C._CACHE)
+        C.LISTS_DIR = d
+        C._CACHE.clear()
+        with open(os.path.join(d, "ofac_sdn.csv"), "w", encoding="latin-1") as f:
+            f.write('36,"PUTIN, Vladimir Vladimirovich","individual","RUSSIA-EO14024",-0-,-0-,-0-,-0-,-0-,-0-,-0-,"DOB 07 Oct 1952"\n'
+                    '37,"ACME TRADING LLC","-0-","SDGT",-0-,-0-,-0-,-0-,-0-,-0-,-0-,-0-\n')
+        with open(os.path.join(d, "ofac_alt.csv"), "w", encoding="latin-1") as f:
+            f.write('37,1,"aka","ACME TRADE CO"\n')
+        with open(os.path.join(d, "un_consolidated.xml"), "w", encoding="utf-8") as f:
+            f.write("<CONSOLIDATED_LIST><INDIVIDUALS><INDIVIDUAL><FIRST_NAME>IVAN</FIRST_NAME><SECOND_NAME>PETROV</SECOND_NAME>"
+                    "<UN_LIST_TYPE>DPRK</UN_LIST_TYPE><REFERENCE_NUMBER>KPi.1</REFERENCE_NUMBER><INDIVIDUAL_ALIAS><ALIAS_NAME>I. PETROFF</ALIAS_NAME>"
+                    "</INDIVIDUAL_ALIAS></INDIVIDUAL></INDIVIDUALS><ENTITIES/></CONSOLIDATED_LIST>")
+        try:
+            r = C.sanctions({"q": "Владимир Путин"})
+            self.assertEqual(r["Совпадения"][0]["Имя"], "PUTIN, Vladimir Vladimirovich")
+            self.assertEqual(r["Совпадения"][0]["Совпадение, %"], 100)
+            self.assertEqual(C.sanctions({"q": "acme trade co"})["Совпадения"][0]["Программа"], "SDGT")
+            self.assertEqual(C.sanctions({"q": "Иван Петров"})["Совпадения"][0]["Список"], "Совбез ООН")
+            self.assertEqual(C.sanctions({"q": "Совсем Другой Человек"})["Найдено"], 0)
+        finally:
+            C.LISTS_DIR = old_dir
+            C._CACHE.clear()
+            C._CACHE.update(old_cache)
+
+    def test_btc_common_input_cluster(self):
+        import provenio_corp as C
+        me = "bc1qmeaddress0000000000000000000000000"
+        txs = [{"txid": "a", "status": {"block_time": 1700000000},
+                "vin": [{"prevout": {"scriptpubkey_address": me, "value": 5000}}, {"prevout": {"scriptpubkey_address": "bc1qtwin", "value": 5000}}],
+                "vout": [{"scriptpubkey_address": "bc1qshop", "value": 9000}]},
+               {"txid": "b", "status": {"block_time": 1690000000},
+                "vin": [{"prevout": {"scriptpubkey_address": "bc1qpayer", "value": 7000}}],
+                "vout": [{"scriptpubkey_address": me, "value": 6000}]}]
+        old = T._get_json
+
+        def fake(url, **kw):
+            if url.endswith("/txs"):
+                return txs
+            return {"chain_stats": {"funded_txo_sum": 6000, "spent_txo_sum": 5000, "tx_count": 2}}
+        T._get_json = fake
+        try:
+            r = C.crypto_trace({"q": "btc:" + me})
+        finally:
+            T._get_json = old
+        self.assertEqual(r["Вероятно тот же владелец (общие входы)"][0]["Адрес"], "bc1qtwin")
+        self.assertEqual(r["Куда уходили деньги"][0]["Адрес"], "bc1qshop")
+        self.assertEqual(r["Откуда приходили деньги"][0]["Адрес"], "bc1qpayer")
+        self.assertEqual(r["Баланс, BTC"], 0.00001)
+        with self.assertRaises(ValueError):
+            C.crypto_trace({"q": "не адрес"})
+
+    def test_company_uk_flags(self):
+        import provenio_corp as C
+        old_key, old_ch = T.key, C._ch
+        T.key = lambda n: "k" if n == "companies_house" else ""
+
+        def ch(path, key):
+            if path.startswith("/company/01234567/officers"):
+                return {"items": [{"name": "NOMINEE, John", "officer_role": "director", "appointed_on": "2020-01-01",
+                                   "links": {"officer": {"appointments": "/officers/x/appointments"}}}]}
+            if path.startswith("/officers/x/appointments"):
+                return {"total_results": 312}
+            if path.endswith("persons-with-significant-control"):
+                return {"items": [{"name": "Ivan Petrov", "kind": "individual-person-with-significant-control",
+                                   "natures_of_control": ["ownership-of-shares-75-to-100-percent"]}]}
+            if path.startswith("/advanced-search"):
+                return {"hits": 1800}
+            return {"company_name": "SHELL LTD", "company_status": "active", "registered_office_address": {"postal_code": "N1 7GU"}}
+        C._ch = ch
+        try:
+            r = C.company_uk({"q": "01234567"})
+        finally:
+            T.key, C._ch = old_key, old_ch
+        self.assertEqual(r["Организация"], "SHELL LTD")
+        self.assertTrue(any("массовый" in f for f in r["Признаки риска"]))
+        self.assertTrue(any("312 назначений" in f for f in r["Признаки риска"]))
+        self.assertIn({"from": "Ivan Petrov", "to": "SHELL LTD", "role": "владелец: доля 75–100%"}, r["Связи"])
+        self.assertIn(("person", "Ivan Petrov"), P.extract_entities_data(r))
+
+    def test_osm_history_diff(self):
+        import provenio_corp as C
+        old = C._osm
+        C._osm = lambda url: {"elements": [
+            {"version": 1, "timestamp": "2020-01-01T00:00:00Z", "user": "a", "changeset": 1, "tags": {"name": "Склад"}, "nodes": [1, 2, 3]},
+            {"version": 2, "timestamp": "2024-05-01T00:00:00Z", "user": "b", "changeset": 2, "tags": {"name": "Школа", "amenity": "school"},
+             "nodes": [1, 2, 3, 4]}]}
+        try:
+            r = C.osm_history({"q": "way/77"})
+        finally:
+            C._osm = old
+        last = r["История (новые сверху)"][0]
+        self.assertIn("name: Склад → Школа", last["Изменения"])
+        self.assertIn("+amenity=school", last["Изменения"])
+        self.assertIn("точек контура: 3 → 4", last["Изменения"])
+        self.assertEqual((r["Версий"], r["Авторов правок"]), (2, 2))
+
+
 if __name__ == "__main__":
     unittest.main()
