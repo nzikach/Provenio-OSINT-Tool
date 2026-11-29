@@ -36,6 +36,7 @@ import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельны�
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_collab as CB  # 3.7: совместная работа над кейсом на расстоянии
 import provenio_proof as PF  # 3.9: протокол осмотра, окно времени, TLS-свидетель, цитаты, отсутствие
+import provenio_web2 as WB  # 3.9: мультиракурс, стёртое, песочница, скрытые данные, первоисточник
 import provenio_qr as QR
 import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
 import provenio_ai_local as AL  # 3.5: локальная модель Ollama
@@ -2976,6 +2977,9 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
   ${!tool?`<button class="ghost insp" data-id="${s.id}" title="Сверка часов, DNS, маршрут, TLS, снимки, окно времени и протокол с приложениями">Протокол осмотра</button>`:""}
   ${!tool&&String(s.url).startsWith("https")?`<button class="ghost tlsw" data-id="${s.id}" title="Сохранить цепочку сертификатов сервера сейчас и проверить её в журналах CT">TLS-свидетель</button>`:""}
   ${!tool?`<button class="ghost qte" data-id="${s.id}" title="Фраза проверяется по снимку и становится шагом цепочки">Цитата</button>`:""}
+  ${!tool?`<button class="ghost qtool" data-tool="erased" data-id="${s.id}" title="Что убирали со страницы между версиями в архиве и сейчас">Стёртое</button>`:""}
+  ${!tool?`<button class="ghost qtool" data-tool="hidden_data" data-id="${s.id}" title="Комментарии в коде, скрытые поля, данные для скриптов, метатеги">Скрытые данные</button>`:""}
+  ${!tool?`<button class="ghost qtool" data-tool="multiview" data-id="${s.id}" title="Страница глазами разных посетителей: ПК, телефон, робот, Tor">Мультиракурс</button>`:""}
   ${shot?`<button class="ghost stmp" data-id="${s.id}" title="Хэш, время, адрес и QR-код впекаются в угол скриншота">Штамп улики</button>`:""}
   ${shot?`<button class="ghost rdx" data-id="${s.id}" title="Закрасить лица, номера и имена — оригинал сохранится">Скрыть фрагменты</button>`:""}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="video")?`<button class="ghost vid" data-id="${s.id}" title="Скачать видео со страницы и сохранить как доказательство">Сохранить видео</button>`:""}
@@ -3003,6 +3007,7 @@ $("#p-src").onclick=async e=>{
   toast(f.state==="done"&&f.result.added?"Скриншот сохранён как доказательство":"Не удалось снять экран: "+(f.error||"браузер не ответил"),f.state==="done"&&f.result.added?"ok":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("exp")){openExpand(+b.dataset.id);return}
  if(b.classList.contains("w5b")){open5W(+b.dataset.id);return}
+ if(b.classList.contains("qtool")){const s=st.sources.find(x=>x.id===+b.dataset.id);if(s)quickTool(b.dataset.tool,s.final_url||s.url,b);return}
  if(b.classList.contains("insp")){const s=st.sources.find(x=>x.id===+b.dataset.id);if(s)runInspection(s.final_url||s.url);return}
  if(b.classList.contains("tlsw")){b.classList.add("loading");try{const r=await api("tls_witness",{id:b.dataset.id});modal("TLS-свидетель",fmtAny(r));refresh()}catch(x){toast(x.message,"bad")}b.classList.remove("loading");return}
  if(b.classList.contains("qte")){const t=prompt("Точная фраза со страницы (будет проверена по снимку):");if(!t)return;
@@ -3290,6 +3295,12 @@ const TOOLS=[
  {id:"exposure",cat:"Информационная безопасность",tn:"Ваш цифровой след (самоаудит)",td:"Что любой узнает о вашей организации без взлома: почта, сайт, поддомены, порты и CVE, утечки, метаданные документов, архив. Оценка и чек-лист «что закрыть»",ph:"company.com  (и email через пробел)",wide:1},
  {id:"pattern",cat:"OSINT: люди",tn:"Ритм жизни",td:"Тепловая карта активности → часовой пояс, сон, будни/выходные, аномальные недели. github:ник · reddit:ник · bsky:handle · @user@instance (Mastodon) — или вставьте свои временные метки",ph:"github:torvalds  ·  или список дат/unix-времени",area:1,wide:1},
  {id:"magic",cat:"Утилиты",tn:"Магия декодирования (как CyberChef)",td:"Сам подберёт цепочку: base64/32/58, hex, URL, ROT/Цезарь, XOR с перебором ключа, gzip/zlib, Морзе, JWT… Ручной рецепт: первая строка «recipe: b64 > gunzip > xor:0x2a»",ph:"вставьте непонятную строку",area:1,wide:1,file:1},
+ {id:"multiview",cat:"Скрытое на сайтах",tn:"Мультиракурс",td:"Одна страница глазами разных посетителей: ПК, телефон, поисковый робот, другой язык, Tor и прокси. Ловит клоакинг и фишинг",ph:"https://подозрительный.сайт"},
+ {id:"erased",cat:"Скрытое на сайтах",tn:"Стёртое",td:"Что убирали со страницы: версии Internet Archive и текущая, исчезнувшие абзацы, телефоны и почты по датам",ph:"https://сайт/страница"},
+ {id:"sandbox",cat:"Скрытое на сайтах",tn:"Песочница для ссылок",td:"Ссылка открывается в изолированном браузере без окна: все запросы, редиректы, попытки скачать файлы, формы, трекеры, скриншот",ph:"https://подозрительная.ссылка"},
+ {id:"hidden_data",cat:"Скрытое на сайтах",tn:"Что страница не показывает",td:"Комментарии в коде, скрытые поля и блоки, данные для скриптов (JSON), метатеги, alt — почты, ID и внутренние домены",ph:"https://сайт"},
+ {id:"was_on_site",cat:"Скрытое на сайтах",tn:"Было ли это на сайте?",td:"Текст со скриншота сверяется с копиями Internet Archive вокруг даты",ph:"https://сайт/страница | 2024-06-01 | текст со скриншота"},
+ {id:"first_source",cat:"Скрытое на сайтах",tn:"Первоисточник среди копий",td:"Кто опубликовал текст первым: копии в новостях GDELT и ваши адреса через «|», сходство текстов и даты",ph:"https://статья | https://копия | https://ещё копия"},
  {id:"absence",cat:"Доказательства",tn:"Доказательство отсутствия",td:"Фразы нет на странице сейчас и в последней копии Internet Archive — с хэшами обеих версий",ph:"https://сайт/страница | фраза; ещё фраза"},
  {id:"img_forensics",cat:"Файлы и медиа",tn:"Криминалистика фото",td:"ELA (вклейки и правки), битовые плоскости (стеганография), миниатюра EXIF против фото, качество JPEG, следы редакторов",ph:"URL изображения (или выберите файл)",file:1,wide:1,accept:"image/*"},
  {id:"email_headers",cat:"Информационная безопасность",tn:"Разбор email-заголовков",td:"Путь письма по серверам (и на глобусе), SPF/DKIM/DMARC, подмена отправителя и Reply-To, задержки",ph:"вставьте исходник письма («Показать оригинал») или выберите .eml",area:1,wide:1,file:1,accept:".eml,.txt,message/rfc822"},
@@ -3567,6 +3578,7 @@ function fmtAny(d,depth){depth=depth||0;if(d==null)return'<span class="mu">—</
   return d.slice(0,60).map(x=>`<div style="border-left:2px solid var(--bd);padding-left:9px;margin:5px 0">${fmtAny(x,depth+1)}</div>`).join("")}
  if(typeof d==="object"){return Object.keys(d).map(k=>{const v=d[k];
   if(v!==null&&typeof v==="object")return depth>2?kv(k,JSON.stringify(v).slice(0,300)):sec(k,fmtAny(v,depth+1));
+  if(typeof v==="string"&&/^data:image\/(png|jpeg|webp);base64,/.test(v))return `<div class="kv"><b>${esc(k)}</b><span><img src="${v}" style="max-width:100%;border:1px solid var(--line2);border-radius:var(--r)"></span></div>`;
   if(typeof v==="string"&&/^https?:\/\//.test(v))return `<div class="kv"><b>${esc(k)}</b><span>${lnk(v)}</span></div>`;
   return kv(k,typeof v==="boolean"?(v?"да":"нет"):v)}).join("")}
  return esc(d)}
@@ -5012,6 +5024,11 @@ function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=perfor
 
 
 /* =================== 3.9: ДОКАЗАТЕЛЬСТВА =================== */
+async function quickTool(name,q,btn){if(!cur)return;btn&&btn.classList.add("loading");
+ try{const r=await api("job",{name,q,case:cur.id,autosave:1});const f=await waitJob(r.id);const t=(TOOLS.find(x=>x.id===name)||{}).tn||name;
+  modal(t,f.state==="done"?fmtAny(f.result):`<div class="flag bad">${esc(f.error||"ошибка")}</div>`);if(f.state==="done")refresh()}
+ catch(x){toast(x.message,"bad")}btn&&btn.classList.remove("loading")}
+
 async function runInspection(url){if(!cur)return toast("Сначала выберите кейс","bad");if(!url)return toast("Вставьте адрес страницы","bad");
  const b=modal("Протокол осмотра",`<div class="hint">Сверка часов, DNS, маршрут до сервера, TLS-цепочка, ответ сервера, снимки с хэшами, окно времени
   (блок Bitcoin и маяк NIST — «не раньше», OpenTimestamps — «не позже») и пронумерованные приложения с QR-цепочкой. Около минуты.</div>

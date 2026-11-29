@@ -1072,6 +1072,72 @@ class ProofBatchTests(unittest.TestCase):
         self.assertIsNone(CO.check(s, "qr", {"text": ["x"]}, {}, ed))
 
 
+class HiddenWebTests(unittest.TestCase):
+    """3.9 (партия 2): мультиракурс, стёртое, скрытые данные, было ли на сайте, первоисточник."""
+
+    def _net(self, pages, cdx):
+        old = (T._get, T._get_json)
+
+        def get(url, **k):
+            for key, body in pages.items():
+                if key in url:
+                    return 200, {}, url, body.encode()
+            raise OSError("нет страницы " + url)
+        T._get = get
+        T._get_json = lambda url, **k: cdx(url)
+        self.addCleanup(lambda: (setattr(T, "_get", old[0]), setattr(T, "_get_json", old[1])))
+
+    def test_hidden_data(self):
+        import provenio_web2 as W
+        page = ('<html><!-- TODO: staging api key in admin panel --><meta name="generator" content="WordPress 6.1">'
+                '<input type="hidden" name="csrf" value="abc123"><div style="display:none">Старый телефон отдела</div>'
+                '<script id="__NEXT_DATA__" type="application/json">{"props":{"email":"ceo@corp.example","userId":"998877","api":"https://int.corp.example/x"}}</script>'
+                '<img alt="Офис на Ленина 5"></html>')
+        self._net({"corp.example": page}, lambda u: [])
+        r = W.hidden_data({"q": "https://corp.example"})
+        self.assertEqual(len(r["Подозрительные комментарии"]), 1)
+        self.assertEqual(r["Скрытые поля форм"][0]["Имя"], "csrf")
+        self.assertIn("Старый телефон отдела", r["Скрытые блоки текста"][0])
+        self.assertIn("ceo@corp.example", r["Найдено в данных"]["email"])
+        self.assertIn("int.corp.example", r["Найдено в данных"]["домен"])
+        self.assertEqual(r["Метатеги"]["generator"], "WordPress 6.1")
+
+    def test_erased_and_was_on_site(self):
+        import provenio_web2 as W
+        v1 = "<p>Звоните: +7 900 111-22-33. Директор Иван Петров руководит компанией.</p>"
+        v2 = "<p>Директор Иван Петров руководит компанией.</p>"
+        self._net({"20200101": v1, "20220101": v2, "https://a.example/": v2},
+                  lambda u: [["timestamp", "digest"], ["20200101000000", "a"], ["20220101000000", "b"]])
+        r = W.erased({"q": "https://a.example/"})
+        self.assertTrue(any("+7 900 111-22-33" in x for x in r["Исчезнувшие контакты"]))
+        self.assertEqual(r["Правки (старые сверху)"][0]["Между"], "2020-01-01 → 2022-01-01")
+        r2 = W.was_on_site({"q": "https://a.example/ | 2020-01-05 | Звоните: +7 900 111-22-33"})
+        self.assertTrue(r2["Вывод"].startswith("Подтверждается"))
+        r3 = W.was_on_site({"q": "https://a.example/ | 2020-01-05 | Совсем другой текст про склад в порту"})
+        self.assertTrue(r3["Вывод"].startswith("Не подтверждается"))
+
+    def test_multiview_detects_cloaking(self):
+        import provenio_web2 as W
+        old = W._open
+        W._open = lambda url, ua, proxy=None, lang="", timeout=25: (200, url, (b"<title>Bank login</title><p>Enter your card number and password now.</p>"
+                                                                                if "iPhone" in ua else b"<title>Blog</title><p>Nice recipes for cakes and pies.</p>"))
+        try:
+            r = W.multiview({"q": "https://a.example/"})
+        finally:
+            W._open = old
+        self.assertIn("разное", r["Вывод"])
+        self.assertEqual(r["Различия"][0]["Ракурс"], "Телефон")
+
+    def test_first_source_orders_by_date(self):
+        import provenio_web2 as W
+        text = "<p>" + "Длинная уникальная фраза о сделке компании Маяк с портом Котка в две тысячи двадцатом году. " * 3 + "</p>"
+        self._net({"orig.example": '<meta property="article:published_time" content="2020-03-01">' + text,
+                   "copy.example": '<meta property="article:published_time" content="2021-05-01">' + text},
+                  lambda u: {"articles": []} if "gdelt" in u else [])
+        r = W.first_source({"q": "https://copy.example/a | https://orig.example/b"})
+        self.assertEqual(r["Вероятный первоисточник"], "https://orig.example/b")
+
+
 class UITests(unittest.TestCase):
     def test_page_and_api(self):
         import threading
