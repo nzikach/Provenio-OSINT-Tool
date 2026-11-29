@@ -1000,6 +1000,78 @@ class LaunchConsoleTests(unittest.TestCase):
         self.assertTrue(P.OPTIONS["boot_anim"])
 
 
+class ProofBatchTests(unittest.TestCase):
+    """3.9 (партия 1): протокол осмотра, окно времени, штамп, цитаты, приложения, отсутствие."""
+
+    def _src(self, s, c, body):
+        dg, fn = s._save_snapshot(body.encode(), "html")
+        sid = s.db.execute("INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,kind,ctype) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (c, "https://a.example/", "https://a.example/", "2026-01-11 10:00:00 UTC",
+                                                            "OK 200", "A", dg, len(body), fn, "web", "text/html")).lastrowid
+        s.db.commit()
+        return sid
+
+    def test_appendix_chain_detects_gap(self):
+        import provenio_proof as PF
+        a = PF.appendix_chain([("x", "11"), ("y", "22"), ("z", "33")], 5)
+        self.assertEqual([n for n, *_ in a], [1, 2, 3])
+        self.assertEqual(a[1][3], PF.chain_link(a[0][3], "22"))
+        b = PF.appendix_chain([("x", "11"), ("z", "33")], 5)               # пропущено приложение — звено другое
+        self.assertNotEqual(a[2][3], b[1][3])
+        self.assertTrue(a[0][4].startswith("PV|5|1|"))
+        import provenio_qr as Q
+        self.assertEqual(len(Q.qr_matrix(a[0][4])), 25)
+
+    def test_quote_must_be_in_snapshot(self):
+        import provenio_proof as PF
+        s = new_store()
+        c = s.add_case("Цитаты")
+        sid = self._src(s, c, "<html><title>T</title><h1>Компания «Маяк»</h1><p>Офис   переехал в   Котку весной.</p><script>var x='скрыто'</script>")
+        q = PF.add_quote(s, c, sid, "офис переехал в Котку")
+        self.assertEqual(q["quote"], "Офис переехал в Котку")
+        self.assertIn("#:~:text=", q["fragment"])
+        self.assertTrue(any(x["id"] == q["step"] for x in s.chain(c)))
+        self.assertIn("Компания «Маяк»", PF.page_text(s.snapshot_bytes(s.source(sid))))
+        for bad in ("скрыто", "офис в Котку"):
+            with self.assertRaises(ValueError):
+                PF.find_quote(s, sid, bad)
+        self.assertIn("<mark>", PF.quotes_html(s, c))
+        self.assertIn("Приложение № 1", PF.report_appendix(s, s.case(c)))
+
+    def test_protocol_html_and_absence(self):
+        import gzip
+        import provenio_proof as PF
+        p = {"no": 7, "case": "К", "url": "https://a.example/", "host": "a.example", "place": {"Компьютер": "pc"},
+             "ntp": {"Часы в порядке": True}, "dns": {"IPv4": ["192.0.2.1"], "IPv6": []}, "route": {"Маршрут": []},
+             "tls": {"Узел": "a.example"}, "headers": {"Код": 200, "Заголовки": {"Server": "x"}},
+             "window": {"bitcoin": {"Блок": 1, "Хэш": "ab", "Время блока (UTC)": "t"}, "nist": {}},
+             "appendix": PF.appendix_chain([("снимок", "aa")], 1), "ots": "запрошено"}
+        h = PF.protocol_html(p)
+        for x in ("ПРОТОКОЛ ОСМОТРА ИНТЕРНЕТ-СТРАНИЦЫ № 7", "Окно времени", "<td>да</td>", "Приложение № 1", "<svg"):
+            self.assertIn(x, h)
+        page = b"<html><h1>Example Domain</h1><p>text</p></html>"
+        old_get, old_json = T._get, T._get_json
+        T._get = lambda url, **k: (200, {}, url, gzip.compress(page) if "archive.org/web" in url else page)
+        T._get_json = lambda url, **k: [["urlkey", "timestamp"], ["a", "20260101120000"]]
+        try:
+            r = PF.absence({"q": "https://a.example/ | Example Domain; нет такого"})
+        finally:
+            T._get, T._get_json = old_get, old_json
+        self.assertEqual([(x["На странице сейчас"], x["В архиве"]) for x in r["Фразы"]], [("есть", "есть"), ("нет", "нет")])
+        self.assertEqual(r["Дата копии"], "2026-01-01 12:00")
+
+    def test_guest_rules_for_proof(self):
+        import provenio_collab as CO
+        s = new_store()
+        a, b = s.add_case("A"), s.add_case("B")
+        sb = self._src(s, b, "<p>x</p>")
+        ed = {"case": a, "role": "editor", "token": "t"}
+        for path, body in (("stamp", {"id": sb, "data": "x"}), ("tls_witness", {"id": sb}), ("quote", {"case": a, "id": sb, "text": "x"})):
+            with self.assertRaises(CO.Denied, msg=path):
+                CO.check(s, path, {}, body, ed)
+        self.assertIsNone(CO.check(s, "qr", {"text": ["x"]}, {}, ed))
+
+
 class UITests(unittest.TestCase):
     def test_page_and_api(self):
         import threading

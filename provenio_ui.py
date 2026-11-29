@@ -35,6 +35,8 @@ import provenio_auth as A   # 2.2: локальная учётная запис�
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_collab as CB  # 3.7: совместная работа над кейсом на расстоянии
+import provenio_proof as PF  # 3.9: протокол осмотра, окно времени, TLS-свидетель, цитаты, отсутствие
+import provenio_qr as QR
 import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
 import provenio_ai_local as AL  # 3.5: локальная модель Ollama
 import provenio_corp as CO  # 3.5: санкции, Offshore Leaks, реестры компаний, крипта, камеры, OSM
@@ -1364,6 +1366,22 @@ def api(path, q, body):
         return sec_api(path, body)
     if path == "demo_case":
         return demo_case()
+    if path == "inspect":
+        cid, url = int(body["case"]), str(body.get("url", "")).strip()
+        if not url:
+            raise ValueError("Укажите адрес страницы")
+        return start_custom("inspect", url, lambda job: PF.inspection(S, cid, url, capture_fn(), job), saveable=False)
+    if path == "tls_witness":
+        return PF.tls_witness(S, int(body["id"]))
+    if path == "quote":
+        return PF.add_quote(S, int(body["case"]), int(body["id"]), str(body.get("text", "")), body.get("parent") or None)
+    if path == "qr":
+        return {"m": QR.qr_matrix(str(qv("text") or (body or {}).get("text", ""))[:300])}
+    if path == "stamp":
+        data = base64.b64decode(str(body["data"]).split(",")[-1])
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) > 40_000_000:
+            raise ValueError("Ожидается PNG до 40 МБ")
+        return {"file": S.add_attachment(int(body["id"]), "stamped", data, "png", note=str(body.get("note", ""))[:300])}
     if path == "boot":
         return boot_info()
     if path == "vault":
@@ -2652,6 +2670,7 @@ html[dir=rtl] .modal,html[dir=rtl] .card{text-align:start}
  </header>
  <div class="casehead">
   <div class="capture"><label class="field"><svg class="i" data-i="link"></svg><input id="url" placeholder="Вставьте один или несколько URL для архивации" aria-label="URL для архивации"></label>
+   <button class="ghost" id="inspb" title="Протокол осмотра: сверка часов, DNS, маршрут, TLS, снимки, окно времени">Осмотр</button>
    <button class="btn" id="add">Архивировать</button></div>
   <div class="stats">
    <div class="stat"><span class="lbl">Источники</span><b id="n1" data-v="0">0</b></div>
@@ -2954,6 +2973,10 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="screenshot")?`<button class="ghost cap" data-id="${s.id}">Снять экран</button>`:""}
   ${!tool?`<button class="ghost w5b" data-id="${s.id}" title="Кто, что, где, когда, зачем — статус проверки">Карточка 5W</button>`:""}
   <button class="ghost dsc" data-id="${s.id}" title="Комментарии к этому источнику">Обсудить</button>
+  ${!tool?`<button class="ghost insp" data-id="${s.id}" title="Сверка часов, DNS, маршрут, TLS, снимки, окно времени и протокол с приложениями">Протокол осмотра</button>`:""}
+  ${!tool&&String(s.url).startsWith("https")?`<button class="ghost tlsw" data-id="${s.id}" title="Сохранить цепочку сертификатов сервера сейчас и проверить её в журналах CT">TLS-свидетель</button>`:""}
+  ${!tool?`<button class="ghost qte" data-id="${s.id}" title="Фраза проверяется по снимку и становится шагом цепочки">Цитата</button>`:""}
+  ${shot?`<button class="ghost stmp" data-id="${s.id}" title="Хэш, время, адрес и QR-код впекаются в угол скриншота">Штамп улики</button>`:""}
   ${shot?`<button class="ghost rdx" data-id="${s.id}" title="Закрасить лица, номера и имена — оригинал сохранится">Скрыть фрагменты</button>`:""}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="video")?`<button class="ghost vid" data-id="${s.id}" title="Скачать видео со страницы и сохранить как доказательство">Сохранить видео</button>`:""}
   ${!tool?`<button class="ghost xarc" data-id="${s.id}" title="Internet Archive и archive.today">Внешние архивы</button>`:""}
@@ -2980,6 +3003,11 @@ $("#p-src").onclick=async e=>{
   toast(f.state==="done"&&f.result.added?"Скриншот сохранён как доказательство":"Не удалось снять экран: "+(f.error||"браузер не ответил"),f.state==="done"&&f.result.added?"ok":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("exp")){openExpand(+b.dataset.id);return}
  if(b.classList.contains("w5b")){open5W(+b.dataset.id);return}
+ if(b.classList.contains("insp")){const s=st.sources.find(x=>x.id===+b.dataset.id);if(s)runInspection(s.final_url||s.url);return}
+ if(b.classList.contains("tlsw")){b.classList.add("loading");try{const r=await api("tls_witness",{id:b.dataset.id});modal("TLS-свидетель",fmtAny(r));refresh()}catch(x){toast(x.message,"bad")}b.classList.remove("loading");return}
+ if(b.classList.contains("qte")){const t=prompt("Точная фраза со страницы (будет проверена по снимку):");if(!t)return;
+  try{const q=await api("quote",{case:cur.id,id:b.dataset.id,text:t});toast("Цитата подтверждена снимком и добавлена в цепочку","ok");refresh();if(tab==="chain")loadChain()}catch(x){toast(x.message,"bad")}return}
+ if(b.classList.contains("stmp")){const s=st.sources.find(x=>x.id===+b.dataset.id);if(s)stampShot(s);return}
  if(b.classList.contains("dsc")){const x=st.sources.find(z=>z.id===+b.dataset.id);openDiscuss({kind:"source",id:"s"+b.dataset.id,label:x?srcTitle(x):"#"+b.dataset.id});return}
  if(b.classList.contains("rdx")){const s=st.sources.find(x=>x.id===+b.dataset.id),sh=(s.att||[]).find(a=>a.kind==="screenshot");if(sh)openRedact(s.id,sh.file,sh.sha256);return}
  if(b.classList.contains("vid")){b.classList.add("loading");try{const r=await api("save_video",{id:b.dataset.id});const f=await waitJob(r.id);
@@ -3262,6 +3290,7 @@ const TOOLS=[
  {id:"exposure",cat:"Информационная безопасность",tn:"Ваш цифровой след (самоаудит)",td:"Что любой узнает о вашей организации без взлома: почта, сайт, поддомены, порты и CVE, утечки, метаданные документов, архив. Оценка и чек-лист «что закрыть»",ph:"company.com  (и email через пробел)",wide:1},
  {id:"pattern",cat:"OSINT: люди",tn:"Ритм жизни",td:"Тепловая карта активности → часовой пояс, сон, будни/выходные, аномальные недели. github:ник · reddit:ник · bsky:handle · @user@instance (Mastodon) — или вставьте свои временные метки",ph:"github:torvalds  ·  или список дат/unix-времени",area:1,wide:1},
  {id:"magic",cat:"Утилиты",tn:"Магия декодирования (как CyberChef)",td:"Сам подберёт цепочку: base64/32/58, hex, URL, ROT/Цезарь, XOR с перебором ключа, gzip/zlib, Морзе, JWT… Ручной рецепт: первая строка «recipe: b64 > gunzip > xor:0x2a»",ph:"вставьте непонятную строку",area:1,wide:1,file:1},
+ {id:"absence",cat:"Доказательства",tn:"Доказательство отсутствия",td:"Фразы нет на странице сейчас и в последней копии Internet Archive — с хэшами обеих версий",ph:"https://сайт/страница | фраза; ещё фраза"},
  {id:"img_forensics",cat:"Файлы и медиа",tn:"Криминалистика фото",td:"ELA (вклейки и правки), битовые плоскости (стеганография), миниатюра EXIF против фото, качество JPEG, следы редакторов",ph:"URL изображения (или выберите файл)",file:1,wide:1,accept:"image/*"},
  {id:"email_headers",cat:"Информационная безопасность",tn:"Разбор email-заголовков",td:"Путь письма по серверам (и на глобусе), SPF/DKIM/DMARC, подмена отправителя и Reply-To, задержки",ph:"вставьте исходник письма («Показать оригинал») или выберите .eml",area:1,wide:1,file:1,accept:".eml,.txt,message/rfc822"},
  {id:"ransomware",cat:"Разведка организации",tn:"Утечки вымогателей",td:"Есть ли компания на сайтах утечек ransomware-группировок (ransomware.live). Можно поставить на наблюдение",ph:"название компании или домен"},
@@ -3946,7 +3975,8 @@ async function openContradictions(){if(!cur)return toast("Сначала выб�
   const c=e.target.closest("[data-cc]");if(c){const x=r[+c.dataset.cc];closeModal();chainFrom({kind:"conclusion",title:x["Что не сходится"].slice(0,290),note:x["Пояснение"]})}}}
 
 /* =================== 3.5: СОХРАНЕНИЕ ДОКАЗАТЕЛЬСТВ =================== */
-const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео",redacted:"Скриншот (скрыто)"};
+const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео",redacted:"Скриншот (скрыто)",protocol:"Протокол осмотра",
+ tls:"TLS-цепочка",inspection:"Данные осмотра",stamped:"Скриншот со штампом"};
 /* --- 3.5: сеть, легенды, бережный режим, перерывы --- */
 const NETL={tor:"Tor",socks:"SOCKS5",proxy:"Прокси",direct:"Напрямую"};let CARE={break_min:0},ACTIVE=0,LASTIN=Date.now(),SNOOZE=0;
 async function loadCare(){try{CARE=await api("netmode")}catch(_){return}const n=$("#netb");
@@ -4980,6 +5010,30 @@ function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=perfor
    focus:document.hasFocus(),sources:st?st.sources.length:0,entities:st?st.entities.length:0,graph_nodes:G.nodes.length,globe:gl,
    screen:`${innerWidth}x${innerHeight}@${devicePixelRatio}`,ct:!!(window.CTT)}).catch(()=>{})})(t0)}
 
+
+/* =================== 3.9: ДОКАЗАТЕЛЬСТВА =================== */
+async function runInspection(url){if(!cur)return toast("Сначала выберите кейс","bad");if(!url)return toast("Вставьте адрес страницы","bad");
+ const b=modal("Протокол осмотра",`<div class="hint">Сверка часов, DNS, маршрут до сервера, TLS-цепочка, ответ сервера, снимки с хэшами, окно времени
+  (блок Bitcoin и маяк NIST — «не раньше», OpenTimestamps — «не позже») и пронумерованные приложения с QR-цепочкой. Около минуты.</div>
+  <div class="pmsg" id="inspm" style="margin-top:12px">Начинаю…</div>`);
+ try{const j=await api("inspect",{case:cur.id,url});let r;for(;;){await new Promise(z=>setTimeout(z,900));r=await api("job_status?id="+j.id);
+   const m=b.querySelector("#inspm");if(m)m.textContent=r.msg||"";if(r.state!=="running")break}
+  if(r.state!=="done")throw new Error(r.error||"Осмотр не удался");await refresh();SEL=r.result["Источник"];setTab("src");
+  const p=st.sources.find(x=>x.id===SEL),f=p&&(p.att||[]).find(a=>a.kind==="protocol");
+  b.innerHTML=fmtAny(r.result)+(f?`<div class="row" style="margin-top:12px"><a class="btn" target="_blank" href="/snapshot/${encodeURIComponent(f.file)}?t=${T}">Открыть протокол</a></div>`:"")}
+ catch(x){const m=b.querySelector("#inspm");if(m)m.textContent=x.message;toast(x.message,"bad")}}
+$("#inspb").onclick=()=>runInspection(($("#url").value||"").trim().split(/\s+/)[0]);
+async function stampShot(s){const sh=(s.att||[]).find(a=>a.kind==="screenshot");if(!sh)return;
+ const img=new Image();img.src=`/snapshot/${encodeURIComponent(sh.file)}?t=${T}`;await img.decode();
+ const when=s.fetched,payload=`PV|${cur.id}|${s.id}|${(sh.sha256||"").slice(0,32)}|${when}`,m=(await api("qr?text="+encodeURIComponent(payload))).m;
+ const W=img.naturalWidth,band=Math.max(130,Math.round(W*0.075)),c=document.createElement("canvas");c.width=W;c.height=img.naturalHeight+band;
+ const g=c.getContext("2d");g.drawImage(img,0,0);g.fillStyle="#0b0b0b";g.fillRect(0,img.naturalHeight,W,band);
+ const q=band-24,cell=q/m.length,x0=W-q-14,y0=img.naturalHeight+12;g.fillStyle="#fff";g.fillRect(x0-6,y0-6,q+12,q+12);g.fillStyle="#000";
+ m.forEach((row,r)=>row.forEach((v,k)=>{if(v)g.fillRect(x0+k*cell,y0+r*cell,Math.ceil(cell),Math.ceil(cell))}));
+ const fs=Math.max(13,Math.round(band/8));g.fillStyle="#fff";g.font=`600 ${fs}px Bahnschrift,Segoe UI`;
+ const lines=[`PROVENIO · УЛИКА · ИСТОЧНИК #${s.id} · КЕЙС «${cur.name}»`,`${s.final_url||s.url}`.slice(0,140),`Архивировано: ${when}`,`SHA-256 скриншота: ${sh.sha256}`,`SHA-256 страницы: ${s.sha256||"—"}`];
+ lines.forEach((t,i)=>{g.font=(i?"":"600 ")+`${i?fs-2:fs}px ${i>2?"Consolas":"Bahnschrift"},Segoe UI`;g.fillText(t,16,img.naturalHeight+fs+6+i*(fs+4),x0-30)});
+ const data=c.toDataURL("image/png");try{await api("stamp",{id:s.id,data,note:"штамп улики: "+payload});toast("Скриншот со штампом сохранён как отдельное доказательство","ok");refresh()}catch(x){toast(x.message,"bad")}}
 /* =================== 3.8: ЗАПУСК — ПРОВЕРКА ПРОИСХОЖДЕНИЯ =================== */
 function bootSeq(){return new Promise(async done=>{
  if(GUEST||matchMedia("(prefers-reduced-motion: reduce)").matches)return done();let B;try{B=await api("boot")}catch(x){return done()}

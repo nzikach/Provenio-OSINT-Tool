@@ -138,6 +138,9 @@ def report_extras(store, case):
     import provenio_analysis as AN
     parts.insert(0, AN.conclusions_html(store, case))
     parts.append(MD.media_cards_html(store, case))
+    import provenio_proof as PF
+    parts.append(PF.quotes_html(store, case["id"]))
+    parts.append(PF.report_appendix(store, case))
     return "".join(parts)
 
 

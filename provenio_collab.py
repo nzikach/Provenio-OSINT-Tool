@@ -242,11 +242,12 @@ def case_of_file(store, name):
 DENY = {"case", "settings", "lan", "collab_admin", "portable", "open_data_dir", "perf", "puppets", "package_check",
         "package_import", "update_check", "intersections", "ai_summary", "ct", "ransom_watch", "notifications",
         "search", "backup", "vault", "update_install", "update_run", "demo_case", "boot"}
+READ_EXTRA = {"qr"}
 # Только чтение — доступно проверяющему
 READ = {"cases", "state", "timeline", "chain", "weights", "contradictions", "case_images", "berkeley", "mediacard",
         "bias", "ai_log", "custody", "info", "netmode", "taskbooks", "versions", "diff", "dossier", "job_status",
         "anchors", "ach", "watches", "playbooks", "brand", "globe", "geopuzzle_features", "trash"}
-ALWAYS = {"collab", "discuss", "review", "auth/logout", "auth/me", "blob"}
+ALWAYS = {"collab", "discuss", "review", "auth/logout", "auth/me", "blob", "qr"}
 
 
 class Denied(Exception):
@@ -280,14 +281,15 @@ def check(store, path, q, body, sess, jobs=None):
         return None
     if base == "globe" and qv("layer") != "case":
         return None
-    if base in ("blob", "playbooks", "geopuzzle_features", "geopuzzle", "info", "netmode", "auth/logout", "auth/me", "cases"):
+    if base in ("blob", "playbooks", "geopuzzle_features", "geopuzzle", "info", "netmode", "auth/logout", "auth/me", "cases", "qr"):
         return None
     cases = []
     for k in ("case",):
         v = body.get(k) or qv(k)
         if v not in (None, ""):
             cases.append(int(v))
-    sid_paths = {"save_video", "capture", "rel", "note", "delete", "monitor", "monitor_check", "witness", "redact_shot"}
+    sid_paths = {"save_video", "capture", "rel", "note", "delete", "monitor", "monitor_check", "witness", "redact_shot",
+                 "tls_witness", "stamp", "quote"}
     if base in sid_paths:
         cases.append(case_of_source(store, body.get("id")))
     if base == "expand":
@@ -334,7 +336,7 @@ def case_hint(store, path, q, body):
     if v not in (None, ""):
         return int(v)
     try:
-        if path in ("rel", "note", "delete", "monitor", "capture", "save_video", "witness", "redact_shot"):
+        if path in ("rel", "note", "delete", "monitor", "capture", "save_video", "witness", "redact_shot", "tls_witness", "stamp"):
             return case_of_source(store, body.get("id"))
         if path == "chain" and body.get("id"):
             return case_of_step(store, body.get("id"))
@@ -354,7 +356,9 @@ ACTIONS = {"add": "архивировал(а) страницу", "chain": "из�
            "mediacard": "заполнил(а) карточку медиа", "berkeley": "отметил(а) пункт Berkeley", "custody": "записал(а) передачу доказательств",
            "ach": "изменил(а) матрицу гипотез", "capture": "снял(а) скриншот", "save_video": "сохранил(а) видео",
            "globe_save": "сохранил(а) объект с глобуса", "bias": "ответил(а) на вопрос об искажениях",
-           "watches": "изменил(а) наблюдения", "taskbooks": "отметил(а) шаг плана", "trash": "вернул(а) из корзины"}
+           "watches": "изменил(а) наблюдения", "taskbooks": "отметил(а) шаг плана", "trash": "вернул(а) из корзины",
+           "inspect": "провёл(а) осмотр страницы", "quote": "добавил(а) точную цитату", "stamp": "поставил(а) штамп улики",
+           "tls_witness": "сохранил(а) TLS-свидетеля"}
 
 
 def color_for(token):
