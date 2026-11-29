@@ -33,6 +33,7 @@ import provenio_auth as A   # 2.2: локальная учётная запис�
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_lan as LANM  # 2.6: интерфейс на телефоне через домашнюю сеть
+import provenio_analysis as AN  # 3.5: вес выводов, ICD 203, стилометрия, ритм двух аккаунтов, искажения
 import provenio_media as MD  # 3.5: признаки ИИ, Sentinel-2, первое появление, горизонт, карточка 5W
 import provenio_report as RP  # 3.5: Berkeley Protocol, журнал передачи и ИИ, DOCX/PDF, скрытие данных, презентация
 import provenio_preserve as PR  # 3.5: живы ли источники, внешние архивы, WARC, видео, вся страница
@@ -478,6 +479,15 @@ def unique_api(path, q, body):
                              note=f"{r['verdict'] or ''} {r['similarity'] if r['similarity'] is not None else ''}%")
             return r
         return start_custom("witness", src["url"], work, saveable=False)
+    if path == "weights":
+        return AN.conclusion_weights(S, int(qv("case")))
+    if path == "icd":
+        return AN.set_icd(S, int(body["case"]), int(body["step"]), body.get("p"), body.get("conf"))
+    if path == "bias":
+        cid = int(body.get("case") or qv("case"))
+        if body.get("key"):
+            return AN.bias_set(S, cid, body["key"], body.get("answer"), body.get("note"))
+        return AN.bias_check(S, cid)
     if path == "mediacard":
         cid = int(body.get("case") or qv("case"))
         if body.get("field"):
@@ -909,7 +919,7 @@ def api(path, q, body):
         print(f"[{time.strftime('%H:%M:%S')}] замер интерфейса: " + json.dumps(body, ensure_ascii=False)[:1500], flush=True)
         return {}
     if path in ("anchors", "anchor", "anchor_check", "witness", "ach", "geopuzzle_features", "geopuzzle",
-                "berkeley", "custody", "ai_log", "redact_shot", "mediacard"):
+                "berkeley", "custody", "ai_log", "redact_shot", "mediacard", "weights", "icd", "bias"):
         return unique_api(path, q, body)
     if path == "info":
         return {"version": P.APP_VERSION, "data_dir": P.DATA_DIR, "frozen": P.FROZEN, "portable": P.PORTABLE,
@@ -1714,6 +1724,13 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
 .sev{font-weight:600;font-size:11px;padding:1px 6px;border-radius:4px;border:1px solid currentColor}
 .sev.c{color:var(--bad)}.sev.h{color:#ff9f6b}.sev.m{color:var(--warn)}.sev.i{color:var(--mu)}
 table.t{width:100%;border-collapse:collapse;font-size:12px}
+.tlsw{display:flex;gap:6px;margin:0 0 12px -24px}.tlsw .on{border-color:var(--fg);color:var(--fg)}
+.tl.lanesmode{padding-left:0}.tl.lanesmode::before{display:none}.tl.lanesmode .tlsw,.tl.lanesmode .ctrbox{margin-left:0!important}.lanes{overflow:hidden}.lanes svg{display:block;width:100%;height:auto}.lanes .ln{fill:var(--mu);font-size:11px}.lanes .lg{stroke:var(--line)}
+.lanes .lx{stroke:var(--line);stroke-dasharray:2 4}.lanes .lt{fill:var(--mu);font-size:10px}.lanes .ld{fill:var(--fg)}.lanes .ld.tool{fill:var(--bg);stroke:var(--fg);stroke-width:1.5}
+.cwt{margin:8px 0 4px;padding-top:8px;border-top:1px solid var(--line)}.cwrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.cwrow select{max-width:220px}
+.cwb{font-weight:600;font-size:12px;padding:2px 8px;border:1px solid var(--line2)}.cwb.strong{border-color:var(--fg)}.cwb.weak{border-style:dashed;color:var(--mu)}
+.cww{font-size:12px;color:var(--mu);margin-top:4px}
+.bsrow{display:flex;gap:12px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}.bsrow input{margin-top:6px}.bsrow select{flex:none;max-width:150px}
 .w5{display:grid;grid-template-columns:150px 150px 1fr;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
 .satg,.pcg{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}.satc img,.pcg img{display:block;width:100%;max-height:320px;object-fit:contain;border:1px solid var(--line);background:#000}
 .hzn{display:block;width:100%;height:auto;margin:8px 0}.hzn .hzf{fill:var(--fg);fill-opacity:.18;stroke:var(--fg);stroke-width:1.2}.hzn .hz0{stroke:var(--mu);stroke-dasharray:3 4}.hzn text{fill:var(--mu);font-size:11px}
@@ -2137,7 +2154,7 @@ $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPro
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
-  ["Матрица гипотез",openAch],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
+  ["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -2484,7 +2501,8 @@ async function renderTimeline(){if(!cur){$("#tline").innerHTML="";return}
  setTimeout(()=>{const t=$("#tline");if(t&&ctr.length&&!t.querySelector(".ctrbox")){const d=document.createElement("div");d.className="flag warn ctrbox";d.style.marginLeft="-22px";
   d.innerHTML=`<b>Найдено противоречий в датах: ${ctr.length}</b> <button class="ghost" style="margin-left:8px">Показать</button>`;d.querySelector("button").onclick=openContradictions;t.prepend(d)}},0);
  const K={archive:"архив",tool:"инструмент",fact:"факт"};
- $("#tline").innerHTML=ev.length?`<div class="toolnote" style="margin-left:-24px">Хронология собирается автоматически: даты архивации, даты публикации со страниц и даты из результатов инструментов
+ $("#tline").classList.toggle("lanesmode",TLMODE==="lanes"&&!!ev.length);if(TLMODE==="lanes"&&ev.length){$("#tline").innerHTML=tlSwitch()+lanesView(ev);return}
+ $("#tline").innerHTML=ev.length?tlSwitch()+`<div class="toolnote" style="margin-left:-24px">Хронология собирается автоматически: даты архивации, даты публикации со страниц и даты из результатов инструментов
   (регистрация домена, выпуск сертификатов, первые снимки Wayback, создание аккаунтов…). Зелёные точки — факты, белые — результаты инструментов.</div>`+
   ev.map((e,i)=>`<div class="ev2 ${e.kind}" style="--i:${Math.min(i,20)}"><span class="d">${esc(e.date)}</span> <span class="badge" style="margin-left:6px">${K[e.kind]||e.kind}</span> <span style="color:var(--mu)">#${e.source}</span><br>${esc(e.label)}</div>`).join("")
   :'<div class="empty"><b>Хронология пуста</b>Добавьте источники или сохраните в кейс результаты инструментов (например «Хронология домена» или WHOIS)</div>'}
@@ -2539,6 +2557,8 @@ const TOOLS=[
  {id:"evidence_verify",cat:"Файлы и медиа",tn:"Проверка пакета доказательств",td:"Выберите ZIP, выгруженный из Provenio: хэши файлов и цепочка аудита будут пересчитаны",ph:"выберите ZIP-файл →",file:1,fileOnly:1,accept:".zip"},
  {id:"github",cat:"OSINT: люди",tn:"GitHub-разведка",td:"Профиль, организации, языки, email из публичных коммитов, SSH-ключи",ph:"username"},
  {id:"telegram",cat:"OSINT: люди",tn:"Telegram-канал",td:"Публичный канал: описание, подписчики, последние посты, упоминания и ссылки",ph:"@channel или t.me/channel"},
+ {id:"stylometry",cat:"OSINT: люди",tn:"Стилометрия: один ли автор",td:"Сравнение стиля текстов: служебные слова, триграммы, привычки (многоточия, скобки, тире, «ё», эмодзи). Тексты разделяйте строкой ---, подпись — строкой «# имя»",ph:"# аккаунт A\nтекст…\n---\n# аккаунт B\nтекст…",area:1,wide:1},
+ {id:"rhythm_compare",cat:"OSINT: люди",tn:"Ритм двух аккаунтов",td:"Совпадают ли часы активности, «сон» и дни недели, отвечают ли аккаунты друг другу в пределах 10 минут. Два блока дат через ---",ph:"# A\n2025-03-01 14:05\n2025-03-01 18:40\n…\n---\n# B\n2025-03-01 14:09\n…",area:1,wide:1},
  {id:"telegram_archive",cat:"OSINT: люди",tn:"Архив Telegram-канала",td:"Все посты публичного канала с начала: даты, просмотры, пересылки, правки, медиа. Через пробел — сколько страниц (по 20 постов)",ph:"@channel 30"},
  {id:"crypto",cat:"OSINT: люди",tn:"Крипто-адрес",td:"Баланс и транзакции Bitcoin / Ethereum по публичным обозревателям",ph:"bc1… или 0x…"},
  {id:"mac",cat:"Утилиты",tn:"Производитель по MAC",td:"OUI-производитель, признак случайного (приватного) MAC",ph:"00:1A:2B:3C:4D:5E"},
@@ -3069,6 +3089,7 @@ $("#p-chain").onclick=async e=>{if(e.target.id==="chadd")return chainModal({pare
  else if(a==="del"){if(!confirm("Удалить шаг? Его продолжения перейдут к предыдущему шагу. Это попадёт в журнал аудита."))return;
   await api("chain",{action:"delete",id:s.id});loadChain()}
  else if(a==="open")chainOpen(s)};
+{const _rc=renderChain;renderChain=function(){_rc();chainWeights()}}
 function chainOpen(s){const id=+s.ref;
  if(s.kind==="entity"){if(st.entities.some(e=>e.id===id))openDossier(id);else toast("Этой находки больше нет в кейсе","bad")}
  else if(st.sources.some(x=>x.id===id)){SEL=id;setTab("src")}else toast("Источник удалён","bad")}
@@ -3146,6 +3167,40 @@ async function openContradictions(){if(!cur)return toast("Сначала выб�
 
 /* =================== 3.5: СОХРАНЕНИЕ ДОКАЗАТЕЛЬСТВ =================== */
 const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео",redacted:"Скриншот (скрыто)"};
+let TLMODE="list";
+const tlSwitch=()=>`<div class="tlsw" role="group" aria-label="Вид хронологии"><button class="ghost ${TLMODE!=="lanes"?"on":""}" data-tlm="list">Список</button><button class="ghost ${TLMODE==="lanes"?"on":""}" data-tlm="lanes">Дорожки</button></div>`;
+document.addEventListener("click",e=>{const b=e.target.closest("#tline [data-tlm]");if(b){TLMODE=b.dataset.tlm;renderTimeline()}});
+function lanesView(ev){const host=u=>{try{return new URL(u).hostname.replace(/^www\./,"")}catch(_){return u}};
+ const lane=e=>{const s=st.sources.find(x=>x.id===e.source);return !s?"источник #"+e.source:s.kind==="tool"?"инструмент: "+s.tool:host(s.url)};
+ const pts=ev.map(e=>({...e,t:Date.parse(String(e.date).replace(" ","T"))})).filter(e=>!isNaN(e.t));if(!pts.length)return '<div class="empty">Нет дат для дорожек</div>';
+ const t0=Math.min(...pts.map(e=>e.t)),t1=Math.max(...pts.map(e=>e.t)),span=Math.max(864e5,t1-t0),G={};pts.forEach(e=>(G[lane(e)]||(G[lane(e)]=[])).push(e));
+ const names=Object.keys(G).sort((a,b)=>Math.min(...G[a].map(e=>e.t))-Math.min(...G[b].map(e=>e.t))).slice(0,40);
+ const W=1000,L=200,RH=24,H=names.length*RH+34,x=t=>(L+(t-t0)/span*(W-L-46)).toFixed(1);
+ const ticks=Array.from({length:6},(_,i)=>t0+span*i/5).map(t=>`<line x1="${x(t)}" x2="${x(t)}" y1="0" y2="${H-22}" class="lx"/><text x="${x(t)}" y="${H-6}" class="lt" text-anchor="middle">${new Date(t).toISOString().slice(0,span>4e10?7:10)}</text>`).join("");
+ return `<div class="lanes"><div class="toolnote">Каждая дорожка — сайт или инструмент. Видно, кто сообщил о событии раньше и где пробелы. Наведите на точку, чтобы увидеть событие.</div>
+  <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Хронология по дорожкам">${ticks}${names.map((n,i)=>`<text x="0" y="${i*RH+17}" class="ln">${esc(n.slice(0,30))}</text><line x1="${L}" x2="${W-8}" y1="${i*RH+13}" y2="${i*RH+13}" class="lg"/>${G[n].map(e=>`<circle cx="${x(e.t)}" cy="${i*RH+13}" r="4" class="ld ${e.kind}"><title>${esc(e.date)} — ${esc(e.label)}</title></circle>`).join("")}`).join("")}</svg>
+  ${Object.keys(G).length>40?`<div class="mu">Показаны первые 40 дорожек из ${Object.keys(G).length}</div>`:""}</div>`}
+const ICD=[["p01","почти исключено","1–5%"],["p05","очень маловероятно","5–20%"],["p20","маловероятно","20–45%"],["p45","примерно равновероятно","45–55%"],["p55","вероятно","55–80%"],["p80","очень вероятно","80–95%"],["p95","почти наверняка","95–99%"]];
+const ICDC={low:"низкая",mid:"умеренная",high:"высокая"},WCL={"сильный":"strong","средний":"mid","слабый":"weak"};
+async function chainWeights(){if(!cur||!CHAIN.some(s=>s.kind==="conclusion"))return;let w;try{w=await api("weights?case="+cur.id)}catch(_){return}
+ for(const[id,v]of Object.entries(w)){const card=document.querySelector(`#p-chain .ccard[data-cid="${id}"]`);if(!card||card.querySelector(".cwt"))continue;
+  const box=document.createElement("div");box.className="cwt";
+  box.innerHTML=`<div class="cwrow"><span class="cwb ${WCL[v["Оценка"]]}">Вес ${v["Вес"]} · ${v["Оценка"]}</span><span class="mu">независимых опор: ${v["Независимых опор"]}</span>
+   <select data-icd="p" data-step="${id}" aria-label="Вероятность по шкале ICD 203"><option value="">вероятность…</option>${ICD.map(([k,l,r])=>`<option value="${k}" ${v.p===k?"selected":""}>${l} (${r})</option>`).join("")}</select>
+   <select data-icd="conf" data-step="${id}" aria-label="Уверенность аналитика"><option value="">уверенность…</option>${Object.entries(ICDC).map(([k,l])=>`<option value="${k}" ${v.conf===k?"selected":""}>${l}</option>`).join("")}</select></div>
+   ${v["Слабые места"].map(x=>`<div class="cww">${esc(x)}</div>`).join("")}${v["Расплывчатые слова"].map(x=>`<div class="cww">«${esc(x["Слово"])}» — ${esc(x["Совет"])}</div>`).join("")}`;
+  card.querySelector(".cact").before(box)}}
+document.addEventListener("change",async e=>{const s=e.target.closest("#p-chain [data-icd]");if(!s)return;
+ try{await api("icd",{case:cur.id,step:+s.dataset.step,[s.dataset.icd]:s.value});toast("Оценка сохранена","ok")}catch(x){toast(x.message,"bad")}});
+async function openBias(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Когнитивные искажения",`<div class="hint">Десять ловушек мышления, на которых чаще всего ошибаются аналитики. Provenio подсвечивает сигналы по данным кейса; ответьте честно на каждый вопрос.</div><div id="bsl"></div>`);
+ async function draw(r){r=r||await api("bias?case="+cur.id);const box=b.querySelector("#bsl");if(!box)return;
+  box.innerHTML=`<div class="row" style="gap:16px;margin:8px 0"><span><b>${r.signals}</b> сигналов без ответа</span><span><b>${r.answered}</b> из ${r.items.length} разобрано</span></div>`+
+  r.items.map(it=>`<div class="bsrow"><div class="grow"><b>${esc(it["Искажение"])}</b><div>${esc(it["Вопрос"])}</div>${it["Сигнал"]?`<div class="cww">Сигнал: ${esc(it["Сигнал"])}</div>`:""}
+   <input data-bn="${it.key}" value="${esc(it["Заметка"])}" placeholder="Что сделано, чтобы этого избежать" aria-label="Заметка: ${esc(it["Искажение"])}"></div>
+   <select data-ba="${it.key}" aria-label="Ответ: ${esc(it["Искажение"])}"><option value="" ${!it["Ответ"]?"selected":""}>не разобрано</option><option value="ok" ${it["Ответ"]==="ok"?"selected":""}>учтено</option><option value="risk" ${it["Ответ"]==="risk"?"selected":""}>есть риск</option></select></div>`).join("")}
+ b.onchange=async e=>{const t=e.target;try{if(t.dataset.ba)draw(await api("bias",{case:cur.id,key:t.dataset.ba,answer:t.value}));
+  if(t.dataset.bn){await api("bias",{case:cur.id,key:t.dataset.bn,note:t.value});toast("Заметка сохранена","ok")}}catch(x){toast(x.message,"bad")}};draw()}
 const W5=[["who","Кто снял"],["what","Что изображено"],["where","Где снято"],["when","Когда снято"],["why","Зачем опубликовано"]];
 const W5S={"":"не проверено",ok:"подтверждено",bad:"опровергнуто",unclear:"неясно"};
 async function open5W(sid){const s=st.sources.find(x=>x.id===sid);let cards;try{cards=await api("mediacard?case="+cur.id)}catch(x){return toast(x.message,"bad")}

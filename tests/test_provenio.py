@@ -1397,5 +1397,85 @@ class MediaCheckTests(unittest.TestCase):
         self.assertEqual(M._parse_point_date("50.45, 30.52 2024-03-10")[2].isoformat(), "2024-03-10")
 
 
+class AnalysisTests(unittest.TestCase):
+    """3.5 (E): вес выводов, ICD 203, стилометрия, ритм двух аккаунтов, искажения."""
+
+    def _src(self, s, c, url, rel=3):
+        dg, fn = s._save_snapshot(url.encode(), "html")
+        sid = s.db.execute("INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,kind,ctype,reliability) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (c, url, url, "2026-01-11 10:00:00 UTC", "OK 200", url, dg, 9, fn,
+                                                              "web", "text/html", rel)).lastrowid
+        s.db.commit()
+        return sid
+
+    def test_conclusion_weight_grows_with_independent_sources(self):
+        import provenio_analysis as AN
+        s = new_store()
+        c = s.add_case("Вес")
+        a = self._src(s, c, "https://a.example/1", 4)
+        st1 = s.chain_add(c, "source", "Страница A", ref=str(a))
+        con = s.chain_add(c, "conclusion", "Скорее всего это один человек", parent_id=st1)
+        w1 = AN.conclusion_weights(s, c)[str(con)]
+        self.assertEqual(w1["Независимых опор"], 1)
+        self.assertTrue(any("одного сайта" in x for x in w1["Слабые места"]))
+        self.assertEqual(w1["Расплывчатые слова"][0]["Слово"], "скорее всего")
+        b = self._src(s, c, "https://b.example/2", 4)
+        st2 = s.chain_add(c, "source", "Страница B", ref=str(b), parent_id=st1)
+        con2 = s.chain_add(c, "conclusion", "Это один человек", parent_id=st2)
+        w2 = AN.conclusion_weights(s, c)[str(con2)]
+        self.assertEqual(w2["Независимых опор"], 2)
+        self.assertGreater(w2["Вес"], w1["Вес"])
+        s.mark(c, "source", b, "discarded", "подделка")
+        self.assertLess(AN.conclusion_weights(s, c)[str(con2)]["Вес"], w2["Вес"])
+        AN.set_icd(s, c, con2, p="p55", conf="mid")
+        self.assertEqual(AN.conclusion_weights(s, c)[str(con2)]["Формулировка"], "Вероятно (55–80%), уверенность умеренная")
+        with self.assertRaises(ValueError):
+            AN.set_icd(s, c, con2, p="p99")
+        import provenio_report as RP
+        self.assertIn("Выводы: вероятность и вес", RP.report_extras(s, s.case(c)))
+
+    def test_stylometry(self):
+        import provenio_analysis as AN
+        a = ("Ну вот опять... Я же говорил, что так будет)) Никто не слушает, все делают по-своему... "
+             "Ладно, завтра посмотрим, что выйдет)) ") * 12
+        b = ("Ну вот и всё... Я же предупреждал, что так выйдет)) Опять никто не слушал, каждый по-своему... "
+             "Ладно, посмотрим завтра, что получится)) ") * 12
+        c = ("Уважаемые коллеги! Сообщаем, что заседание комиссии переносится на четверг. "
+             "Просим подтвердить участие до среды. С уважением, секретариат. ") * 12
+        r = AN.stylometry({"q": f"# A\n{a}\n---\n# B\n{b}\n---\n# C\n{c}"})
+        top = r["Сравнение"][0]
+        self.assertEqual(top["Тексты"], "A ↔ B")
+        self.assertGreater(top["Сходство, %"], r["Сравнение"][-1]["Сходство, %"] + 15)
+        with self.assertRaises(ValueError):
+            AN.stylometry({"q": "один текст"})
+
+    def test_rhythm_compare(self):
+        import datetime as dt_mod
+        import provenio_analysis as AN
+        base = dt_mod.datetime(2025, 3, 1, 9, 0)
+        a = "\n".join((base + dt_mod.timedelta(days=d, hours=h)).strftime("%Y-%m-%d %H:%M") for d in range(15) for h in (0, 3, 6))
+        b = "\n".join((base + dt_mod.timedelta(days=d, hours=h, minutes=4)).strftime("%Y-%m-%d %H:%M") for d in range(15) for h in (0, 3, 6))
+        r = AN.rhythm_compare({"q": f"# A\n{a}\n---\n# B\n{b}"})
+        self.assertGreaterEqual(r["Сходство по часам, %"], 95)
+        self.assertEqual(r["Одновременных (разница < 1 мин)"], 0)
+        self.assertEqual(r["Ответов друг другу в пределах 10 минут"], 45)
+        self.assertTrue(r["Вывод"].startswith("ритм почти совпадает"))
+        self.assertEqual(len(AN._times("1700000000 и 2025-01-01T10:00:00+03:00")), 2)
+
+    def test_bias_signals(self):
+        import provenio_analysis as AN
+        s = new_store()
+        c = s.add_case("Искажения")
+        r = AN.bias_check(s, c)
+        sig = {x["key"]: x["Сигнал"] for x in r["items"]}
+        self.assertTrue(sig["confirmation"])
+        self.assertTrue(sig["alternatives"])
+        r2 = AN.bias_set(s, c, "confirmation", answer="ok", note="искали опровержения в архивах")
+        it = next(x for x in r2["items"] if x["key"] == "confirmation")
+        self.assertEqual((it["Ответ"], it["Заметка"]), ("ok", "искали опровержения в архивах"))
+        with self.assertRaises(ValueError):
+            AN.bias_set(s, c, "nope", answer="ok")
+
+
 if __name__ == "__main__":
     unittest.main()

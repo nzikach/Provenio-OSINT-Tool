@@ -135,6 +135,8 @@ def report_extras(store, case):
                          f"<td><code>{e(x['prompt_sha'])}</code> · {x['prompt_chars']}</td><td><code>{e(x['output_sha'])}</code> · "
                          f"{x['output_chars']}</td><td>{'да' if x['reviewed'] else 'нет'}</td></tr>" for x in ai) + "</table>")
     import provenio_media as MD
+    import provenio_analysis as AN
+    parts.insert(0, AN.conclusions_html(store, case))
     parts.append(MD.media_cards_html(store, case))
     return "".join(parts)
 
