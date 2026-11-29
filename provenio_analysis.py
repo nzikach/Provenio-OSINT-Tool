@@ -49,6 +49,7 @@ def conclusion_weights(store, case_id):
     ents = {e["id"]: e for e in store.entities(case_id)}
     dropped = {(m["kind"], m["ref_id"]) for m in store.marks(case_id) if m["status"] == "discarded"}
     icd = store.kv_get(case_id, "icd", {}) or {}
+    rev = store.kv_get(case_id, "review", {}) or {}
     out = {}
     for c in chain:
         if c["kind"] != "conclusion":
@@ -94,7 +95,8 @@ def conclusion_weights(store, case_id):
                              "Источников": len(lst), "Независимых опор": len(doms), "Надёжность": round(rel, 1),
                              "Слабые места": weak, "p": w.get("p", ""), "conf": w.get("conf", ""),
                              "Формулировка": icd_phrase(w.get("p"), w.get("conf")),
-                             "Расплывчатые слова": vague_words(c["title"] + " " + (c.get("note") or ""))}
+                             "Расплывчатые слова": vague_words(c["title"] + " " + (c.get("note") or "")),
+                             "Проверка": {k: v for k, v in (rev.get(str(c["id"])) or {}).items() if k != "history"}}
     return out
 
 
@@ -123,10 +125,18 @@ def conclusions_html(store, case):
     e = html.escape
     rows = "".join(f"<tr><td>{e(steps[k]['title'])}</td><td>{e(v['Формулировка'] or 'не оценено')}</td>"
                    f"<td>{v['Вес']} ({v['Оценка']}), независимых опор: {v['Независимых опор']}</td>"
-                   f"<td>{e('; '.join(v['Слабые места']) or '—')}</td></tr>" for k, v in ws.items() if k in steps)
+                   f"<td>{e('; '.join(v['Слабые места']) or '—')}</td><td>{e(_rev_text(v['Проверка']))}</td></tr>"
+                   for k, v in ws.items() if k in steps)
     return ("<h2>Выводы: вероятность и вес</h2><p><small>Вероятность — по шкале ICD 203; вес — по числу независимых "
             "источников, их надёжности и отброшенным зацепкам.</small></p><table><tr><th>Вывод</th><th>Вероятность</th>"
-            f"<th>Вес</th><th>Слабые места</th></tr>{rows}</table>")
+            f"<th>Вес</th><th>Слабые места</th><th>Второй аналитик</th></tr>{rows}</table>")
+
+
+def _rev_text(r):
+    if not r or not r.get("status"):
+        return "не проверено"
+    return ("подтвердил " if r["status"] == "confirmed" else "возразил ") + f"{r.get('by', '')}, {r.get('ts', '')}" + \
+        (f": {r['comment']}" if r.get("comment") else "")
 
 
 # ================================================================= стилометрия

@@ -33,6 +33,8 @@ import provenio_auth as A   # 2.2: локальная учётная запис�
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_lan as LANM  # 2.6: интерфейс на телефоне через домашнюю сеть
+import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
+import provenio_ai_local as AL  # 3.5: локальная модель Ollama
 import provenio_corp as CO  # 3.5: санкции, Offshore Leaks, реестры компаний, крипта, камеры, OSM
 import provenio_opsec as OP  # 3.5: транслитерация, язык, перевод, анонимность, легенды
 import provenio_analysis as AN  # 3.5: вес выводов, ICD 203, стилометрия, ритм двух аккаунтов, искажения
@@ -339,6 +341,7 @@ def monitor_loop():
         if time.time() - last_brand > 120:
             last_brand = time.time()
             threading.Thread(target=brand_loop_once, daemon=True).start()
+            threading.Thread(target=lambda: TM.watches_due(S), daemon=True).start()
 
 
 # ----------------------------------------------------------------- 2.6: «Открыть на телефоне» (домашняя сеть)
@@ -415,9 +418,22 @@ def lan_api(body):
     elif a == "autostart":
         d["autostart"] = bool(body.get("value"))
         lan_save(d)
+    elif a == "review_on":
+        d["review_key"] = secrets.token_urlsafe(18)
+        lan_save(d)
+        S.audit("reviewer_link_created", "")
+    elif a == "review_off":
+        d["review_key"] = ""
+        lan_save(d)
+        for t in [t for t, s in SESSIONS.items() if s.get("role") == "reviewer"]:
+            SESSIONS.pop(t, None)
+        S.audit("reviewer_link_removed", "")
     d = lan_cfg()
     url = lan_url(d)
+    rurl = f"http://{LAN['ip']}:{LAN['port']}/?rv={d['review_key']}" if LAN["srv"] and d.get("review_key") else ""
     return {"on": bool(LAN["srv"]), "url": url, "ip": LAN["ip"], "port": LAN["port"], "autostart": d["autostart"],
+            "review_url": rurl, "review_qr": LANM.qr_svg(rurl, scale=4) if rurl else "",
+            "reviewers": sum(1 for s in SESSIONS.values() if s.get("role") == "reviewer"),
             "qr": LANM.qr_svg(url, scale=5) if url else "",
             "phones": sum(1 for s in SESSIONS.values() if s.get("lan"))}
 
@@ -481,6 +497,36 @@ def unique_api(path, q, body):
                              note=f"{r['verdict'] or ''} {r['similarity'] if r['similarity'] is not None else ''}%")
             return r
         return start_custom("witness", src["url"], work, saveable=False)
+    if path == "review":
+        s = SESSIONS.get(TOKEN_CTX.get(threading.get_ident()) or "") or {}
+        by = s.get("reviewer") or body.get("by") or current_user()
+        return TM.review_set(S, int(body["case"]), int(body["step"]), body.get("status", ""), by, body.get("comment", ""))
+    if path == "watches":
+        cid = int(body.get("case") or qv("case") or 0)
+        if body.get("tool"):
+            TM.watch_set(S, cid, str(body["tool"]), str(body.get("q", "")), int(body.get("interval") or 0))
+            threading.Thread(target=lambda: TM.watches_due(S), daemon=True).start()   # первая проверка запоминает состояние
+        if body.get("run"):
+            w = next((x for x in TM.watches(S) if x["id"] == body["run"]), None)
+            if w:
+                lst = TM.watches(S)
+                ww = next(x for x in lst if x["id"] == w["id"])
+                new = TM.watch_run(S, ww)
+                S.kv_set(0, "watches", lst)
+                return {"new": new, "watches": [x for x in lst if x["case"] == cid]}
+        return {"kinds": TM.WATCH_KINDS, "watches": [{k: v for k, v in w.items() if k != "baseline"} | {"items": len(w.get("baseline") or [])}
+                                                     for w in TM.watches(S) if w["case"] == cid]}
+    if path == "taskbooks":
+        cid = int(body.get("case") or qv("case"))
+        if body.get("book"):
+            return TM.taskbook_mark(S, cid, body["book"], int(body["idx"]), body.get("done"))
+        return TM.taskbook_state(S, cid)
+    if path == "package_check":
+        r = TM.check_package(base64.b64decode(body["data"]))
+        r.pop("_z", None)
+        return r
+    if path == "package_import":
+        return TM.import_package(S, base64.b64decode(body["data"]), body.get("into") or None)
     if path == "netmode":
         st = P.load_settings()
         px = (st.get("proxy") or "").strip()
@@ -594,6 +640,22 @@ def legal_doc(name):
         return {"name": name, "text": f.read()}
 
 
+REVIEW_READ = {"cases", "state", "timeline", "chain", "weights", "contradictions", "case_images", "berkeley", "mediacard",
+               "bias", "ai_log", "custody", "info", "netmode", "taskbooks", "versions", "diff", "dossier", "job_status",
+               "intersections", "graph", "notifications", "auth/logout", "auth/me"}
+TOKEN_CTX = {}   # поток → токен сеанса текущего запроса (кто подтверждает вывод)
+
+
+def reviewer_ok(path, body):
+    """Проверяющий по ссылке: только чтение кейса и подтверждение выводов."""
+    base = path.split("?")[0]
+    if base == "review":
+        return True
+    if body and base not in ("auth/logout",):
+        return False
+    return base in REVIEW_READ
+
+
 def new_session(user, lan=False):
     tok = secrets.token_urlsafe(32)
     SESSIONS[tok] = {"user": user["username"], "lan": lan, "created": time.time()}
@@ -608,6 +670,17 @@ def auth_api(path, body, logged_in, lan=False):
     """Запросы, доступные до входа (с токеном страницы)."""
     if path == "auth/status":
         return {**ACC.public(), "logged_in": logged_in, "platform": PLATFORM}
+    if path == "auth/review":
+        rk = lan_cfg().get("review_key") or ""
+        if not lan or not rk or not secrets.compare_digest(str(body.get("rv", "")), rk):
+            raise ValueError("Ссылка проверяющего недействительна — попросите новую")
+        name = " ".join(str(body.get("name", "")).split())[:60]
+        if len(name) < 2:
+            raise ValueError("Представьтесь: имя попадёт в журнал аудита")
+        tok = secrets.token_urlsafe(32)
+        SESSIONS[tok] = {"user": name, "lan": True, "created": time.time(), "role": "reviewer", "reviewer": name}
+        S.audit("reviewer_login", name)
+        return {"token": tok, "user": {"username": name, "reviewer": True, "terms_version": "-", "current_terms": "-"}}
     if path == "auth/register":
         user = ACC.register(body.get("username"), body.get("password"), body.get("password2"), body.get("birth"),
                             body.get("accept_terms"), body.get("accept_privacy"))
@@ -850,6 +923,15 @@ def api(path, q, body):
         cid = int(body["case"])
         c = S.case(cid)
         st = P.load_settings()
+        if body.get("local"):
+            def work_local(job):
+                job.note("Локальная модель читает кейс (может занять несколько минут)…")
+                r = AL.generate(X.ai_case_payload(S, c), purpose="Сводка кейса (локально)", system=X.AI_SYSTEM,
+                                store=S, case_id=cid)
+                return {"case": c["name"], "model": r["model"] + " (Ollama, на этом компьютере)", "summary": r["text"],
+                        "generated": P.now_iso(), "note": "Сводку составила локальная модель — проверяйте выводы по источникам."}
+            return start_custom("ai_summary", c["name"], work_local)
+
         def work(job):
             job.note("Claude анализирует кейс…")
             r = X.ai_summary(S, c, st["keys"].get("anthropic"), st.get("ai_model") or "claude-opus-5-5", st.get("proxy"))
@@ -939,7 +1021,7 @@ def api(path, q, body):
         return {}
     if path in ("anchors", "anchor", "anchor_check", "witness", "ach", "geopuzzle_features", "geopuzzle",
                 "berkeley", "custody", "ai_log", "redact_shot", "mediacard", "weights", "icd", "bias",
-                "puppets", "netmode"):
+                "puppets", "netmode", "review", "watches", "taskbooks", "package_check", "package_import"):
         return unique_api(path, q, body)
     if path == "info":
         return {"version": P.APP_VERSION, "data_dir": P.DATA_DIR, "frozen": P.FROZEN, "portable": P.PORTABLE,
@@ -1057,6 +1139,8 @@ def download(kind, cid):
     if kind == "csv":
         S.audit("case_exported", f"{c['name']} csv")
         return P.entities_csv(S, c).encode("utf-8"), "text/csv; charset=utf-8", f"provenio_{safe}_entities.csv"
+    if kind == "package":
+        return TM.build_package(S, c, current_user()), "application/zip", f"{safe}.provenio"
     if kind == "warc":
         return PR.build_warc(S, c, P.APP_VERSION), "application/warc", f"provenio_{safe}.warc.gz"
     if kind in ("gexf", "graphml", "edges"):
@@ -1157,7 +1241,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/icon.png":
                 with open(TL.res_path(os.path.join("assets", "provenio.png")), "rb") as f:
                     return self.out(200, f.read(), "image/png", [("Cache-Control", "max-age=86400")])
-            if u.path in ("/api/auth/status", "/api/auth/register", "/api/auth/login", "/api/legal"):
+            if u.path in ("/api/auth/status", "/api/auth/register", "/api/auth/login", "/api/legal", "/api/auth/review"):
                 if not self.page_token_ok(q):
                     return self.out(403, {"error": "forbidden"})
                 body = self.read_body(method)
@@ -1171,6 +1255,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.out(401 if self.page_token_ok(q) else 403,
                                 {"error": "Войдите в аккаунт" if self.page_token_ok(q) else "forbidden"})
             if u.path.startswith("/api/auth/"):
+                if (SESSIONS.get(self.token(q)) or {}).get("role") == "reviewer" and u.path != "/api/auth/logout":
+                    return self.out(403, {"error": "Режим проверяющего"})
                 try:
                     return self.out(200, account_api(u.path[5:], self.read_body(method), self.token(q)))
                 except (KeyError, ValueError) as e:
@@ -1182,8 +1268,13 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return self.out(200, {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"})
             if u.path.startswith("/api/"):
+                body = self.read_body(method)
+                sess = SESSIONS.get(self.token(q)) or {}
+                if sess.get("role") == "reviewer" and not reviewer_ok(u.path[5:], body):
+                    return self.out(403, {"error": "Режим проверяющего: можно смотреть кейс и подтверждать выводы"})
+                TOKEN_CTX[threading.get_ident()] = self.token(q)
                 try:
-                    return self.out(200, api(u.path[5:], q, self.read_body(method)))
+                    return self.out(200, api(u.path[5:], q, body))
                 except (KeyError, ValueError) as e:
                     return self.out(400, {"error": str(e).strip("'")})
             if u.path.startswith("/download/"):
@@ -1244,7 +1335,10 @@ class LanHandler(Handler):
         return self.headers.get("Host", "") == f"{LAN['ip']}:{LAN['port']}"   # защита от DNS rebinding
 
     def key_ok(self, q):
-        return secrets.compare_digest((q.get("k") or [""])[0], lan_cfg()["key"])
+        d = lan_cfg()
+        rv = (q.get("rv") or [""])[0]
+        return secrets.compare_digest((q.get("k") or [""])[0], d["key"]) or \
+            bool(d.get("review_key") and rv and secrets.compare_digest(rv, d["review_key"]))
 
     def handle_any(self, method):
         u = urllib.parse.urlparse(self.path)
@@ -1751,6 +1845,10 @@ body.gentle .nogentle img,body.gentle .auth img{filter:none}
 .pup{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}
 .ownv{display:block;width:100%;height:auto;margin:6px 0 10px}.ownv .ow-l{stroke:var(--line2)}.ownv .ow-n{fill:var(--tx);font-size:12px;font-weight:600}
 .ownv .ow-r{fill:var(--mu);font-size:10px}.ownv .ow-c{fill:var(--bg2);stroke:var(--tx)}.ownv .ow-cn{fill:var(--tx);font-size:12px;font-weight:600}
+.rvw{margin-top:6px}.rvbanner{position:sticky;top:0;z-index:80;background:var(--warn);color:#111;font-size:12.5px;font-weight:600;padding:6px 14px;text-align:center}
+body.reviewer #p-tools,body.reviewer .tab[data-t="tools"],body.reviewer #ssave{display:none}
+.palm{max-width:640px}.pall{max-height:52vh;overflow:auto;margin-top:8px}.pali{display:flex;justify-content:space-between;gap:12px;padding:8px 10px;cursor:pointer;border-left:2px solid transparent}
+.pali small{color:var(--mu);white-space:nowrap}.pali.on,.pali:hover{background:var(--bg2);border-left-color:var(--tx)}
 .tlsw{display:flex;gap:6px;margin:0 0 12px -24px}.tlsw .on{border-color:var(--tx);color:var(--tx)}
 .tl.lanesmode{padding-left:0}.tl.lanesmode::before{display:none}.tl.lanesmode .tlsw,.tl.lanesmode .ctrbox{margin-left:0!important}.lanes{overflow:hidden}.lanes svg{display:block;width:100%;height:auto}.lanes .ln{fill:var(--mu);font-size:11px}.lanes .lg{stroke:var(--line)}
 .lanes .lx{stroke:var(--line);stroke-dasharray:2 4}.lanes .lt{fill:var(--mu);font-size:10px}.lanes .ld{fill:var(--tx)}.lanes .ld.tool{fill:var(--bg);stroke:var(--tx);stroke-width:1.5}
@@ -2182,7 +2280,7 @@ $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPro
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
-  ["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
+  ["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -3035,7 +3133,7 @@ $("#ver").onclick=async()=>{if(!cur)return;await refresh();const i=st.integrity;
 function dl(kind){if(!cur)return;const a=document.createElement("a");a.href=`/download/${kind}?case=${cur.id}&t=${T}`;
  if(kind==="report")a.target="_blank";else a.download="";document.body.append(a);a.click();a.remove();setTimeout(refresh,800)}
 $("#rep").onclick=e=>{e.stopPropagation();if(!cur)return toast("Сначала выберите кейс","bad");const r=e.currentTarget.getBoundingClientRect();
- showMenu(Math.max(8,r.right-300),r.bottom+6,[["Экспорт кейса",null],["Отчёт HTML (откроется в браузере)",()=>dl("report")],["Пакет доказательств ZIP",()=>dl("evidence")],["Веб-архив WARC (ReplayWeb.page, pywb)",()=>dl("warc")],
+ showMenu(Math.max(8,r.right-300),r.bottom+6,[["Экспорт кейса",null],["Отчёт HTML (откроется в браузере)",()=>dl("report")],["Пакет кейса для коллеги (с подписью)",()=>dl("package")],["Импорт пакета кейса…",openImport],["Пакет доказательств ZIP",()=>dl("evidence")],["Веб-архив WARC (ReplayWeb.page, pywb)",()=>dl("warc")],
   ["Отчёт Word (полный)",()=>dl("docx")],["Справка Word (кратко)",()=>dl("docx_brief")],["Отчёт PDF",()=>dl("pdf")],
   ["Отчёт без персональных данных: HTML",()=>dl("report_redacted")],["Без персональных данных: Word",()=>dl("docx_redacted")],["Без персональных данных: PDF",()=>dl("pdf_redacted")],
   ["Презентация цепочки (по шагам)",()=>window.open(`/download/slides?case=${cur.id}&t=${T}`,"_blank")],["Проверяемый отчёт HTML (сам себя проверяет)",()=>dl("verify")],["Якоря в блокчейне…",openAnchors],
@@ -3250,6 +3348,59 @@ async function openPuppets(){const b=modal("Легенды аналитика",`
  b.onclick=async e=>{try{if(e.target.id==="pua"){const data={};b.querySelectorAll("[data-pf]").forEach(i=>data[i.dataset.pf]=i.value);draw(await api("puppets",{action:"save",data}));b.querySelectorAll("[data-pf]").forEach(i=>i.value="");toast("Легенда сохранена","ok")}
   const u=e.target.closest("[data-pu]");if(u){const what=prompt("Что делали этой легендой в кейсе?","просмотр профилей");if(what===null)return;draw(await api("puppets",{action:"use",id:u.dataset.pu,case:cur.id,what}));toast("Использование записано в журнал аудита","ok")}
   const d=e.target.closest("[data-pd]");if(d&&confirm("Удалить легенду из списка? Запись останется в журнале аудита.")){draw(await api("puppets",{action:"delete",id:d.dataset.pd}))}}catch(x){toast(x.message,"bad")}}}
+/* --- 3.5: наблюдения, планы, пакет кейса, палитра команд --- */
+const IVL=[[60,"каждый час"],[360,"каждые 6 часов"],[1440,"раз в сутки"],[10080,"раз в неделю"]];
+async function openWatches(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Наблюдения",`<div class="hint">Provenio сам перезапускает инструмент по расписанию и присылает уведомление, если в результате появилось новое: новый аккаунт с ником, утечка с почтой, пост с ключевым словом. Работает, пока Provenio открыт.</div>
+  <div class="cform"><select id="wkt" aria-label="Что наблюдать"></select><input id="wkq" placeholder="ник, email или «канал1, канал2 | слово1, слово2»" aria-label="Запрос"><select id="wki" aria-label="Как часто">${IVL.map(([m,l])=>`<option value="${m}">${l}</option>`).join("")}</select><button id="wka">Наблюдать</button></div><div id="wkl"></div>`);
+ const draw=r=>{const sel=b.querySelector("#wkt");if(!sel)return;if(!sel.options.length)sel.innerHTML=Object.entries(r.kinds).map(([k,v])=>`<option value="${k}">${v}</option>`).join("");
+  b.querySelector("#wkl").innerHTML=r.watches.length?`<table class="t"><tr><th>Что</th><th>Запрос</th><th>Как часто</th><th>Последняя проверка</th><th>Новых находок</th><th></th></tr>${r.watches.map(w=>`<tr><td>${esc(r.kinds[w.tool]||w.tool)}</td><td>${esc(w.q)}</td><td>${esc((IVL.find(x=>x[0]===w.interval)||[0,w.interval+" мин"])[1])}</td><td>${esc(w.last||"ещё не было")}</td><td>${w.found||0}</td>
+   <td><button class="ghost" data-wr="${w.id}">Проверить сейчас</button><button class="ghost" data-wd="${esc(w.tool)}|${esc(w.q)}">Снять</button></td></tr>`).join("")}</table>`:'<div class="empty" style="padding:20px">Наблюдений пока нет</div>'};
+ draw(await api("watches?case="+cur.id));
+ b.onclick=async e=>{const t=e.target;try{
+  if(t.id==="wka"){const q=b.querySelector("#wkq").value.trim();if(!q)return toast("Введите запрос","bad");t.classList.add("loading");
+   draw(await api("watches",{case:cur.id,tool:b.querySelector("#wkt").value,q,interval:+b.querySelector("#wki").value}));t.classList.remove("loading");toast("Наблюдение включено: первая проверка запомнит текущее состояние","ok")}
+  const r=t.closest("[data-wr]");if(r){r.classList.add("loading");const x=await api("watches",{case:cur.id,run:r.dataset.wr});toast(x.new.length?"Новое: "+x.new.slice(0,3).join("; "):"Нового нет",x.new.length?"ok":"");draw(await api("watches?case="+cur.id))}
+  const d=t.closest("[data-wd]");if(d){const[tool,...q]=d.dataset.wd.split("|");draw(await api("watches",{case:cur.id,tool,q:q.join("|"),interval:0}))}}catch(x){toast(x.message,"bad")}}}
+function goStep(g){closeModal();const[k,v]=g.split(":");
+ if(k==="tool"){setTab("tools");setTimeout(()=>{const c=document.querySelector(`.tool[data-id="${v}"]`);if(c){c.scrollIntoView({block:"center"});const i=c.querySelector(".tq");if(i)i.focus()}},120)}
+ else if(k==="tab")setTab(v);else if(g==="chain")setTab("chain");
+ else if(k==="menu")({berkeley:openBerkeley,photo:openPhotoCheck,contradictions:openContradictions,alive:openAlive}[v]||(()=>0))()}
+async function openTaskbooks(){if(!cur)return toast("Сначала выберите кейс","bad");let r=await api("taskbooks?case="+cur.id),sel=r[0].id;
+ const b=modal("Планы расследования",`<div class="hint">Пошаговые планы для типовых задач. Отмечайте сделанное — прогресс хранится в кейсе. «Открыть» ведёт к нужному инструменту или окну.</div><div id="tbk"></div>`);
+ const draw=()=>{const box=b.querySelector("#tbk");if(!box)return;const bk=r.find(x=>x.id===sel);
+  box.innerHTML=`<div class="tlsw" style="margin:10px 0;flex-wrap:wrap">${r.map(x=>`<button class="ghost ${x.id===sel?"on":""}" data-bk2="${x.id}">${esc(x.title)} · ${x.steps.filter(s=>s.done).length}/${x.steps.length}</button>`).join("")}</div>`+
+  bk.steps.map((s,i)=>`<div class="bkrow ${s.done?"done":""}"><input type="checkbox" data-tk="${i}" ${s.done?"checked":""} aria-label="${esc(s.text)}"><div class="grow">${i+1}. ${esc(s.text)}</div><button class="ghost" data-go="${esc(s.go)}">Открыть</button></div>`).join("")};
+ draw();
+ b.onclick=e=>{const k=e.target.closest("[data-bk2]");if(k){sel=k.dataset.bk2;draw()}const g=e.target.closest("[data-go]");if(g)goStep(g.dataset.go)};
+ b.onchange=async e=>{const c=e.target.closest("[data-tk]");if(c){r=await api("taskbooks",{case:cur.id,book:sel,idx:+c.dataset.tk,done:c.checked});draw()}}}
+function openImport(){const b=modal("Импорт пакета кейса",`<div class="hint">Пакет .provenio от коллеги: Provenio проверит подпись Ed25519 и хэши всех файлов. Импортировать можно новым кейсом или слить с текущим: совпадающие источники не задвоятся.</div>
+  <input type="file" id="pkf" accept=".provenio,.zip" aria-label="Файл пакета" style="margin:10px 0"><div id="pko"></div>`);
+ b.querySelector("#pkf").onchange=async e=>{const f=e.target.files[0];if(!f)return;let data;try{data=await readFile(f)}catch(x){return toast(x.message,"bad")}
+  let r;try{r=await api("package_check",{data})}catch(x){return toast(x.message,"bad")}
+  b.querySelector("#pko").innerHTML=`<div class="flag ${r["Можно доверять"]?"":"bad"}"><b>${r["Можно доверять"]?"Подпись и файлы в порядке":"Пакет не прошёл проверку"}</b></div>`+fmtAny(r)+
+   (r["Можно доверять"]?`<div class="row" style="gap:8px;margin-top:10px"><button class="btn" data-imp="new">Импортировать новым кейсом</button>${cur?`<button class="ghost" data-imp="${cur.id}">Слить с «${esc(cur.name)}»</button>`:""}</div>`:"");
+  b.onclick=async ev=>{const i=ev.target.closest("[data-imp]");if(!i)return;i.classList.add("loading");
+   try{const x=await api("package_import",{data,into:i.dataset.imp==="new"?null:+i.dataset.imp});closeModal();toast(`Импортировано источников: ${x["Добавлено источников"]}, совпало: ${x["Уже были"]}`,"ok");await loadCases(x["Кейс в Provenio"])}catch(x){toast(x.message,"bad");i.classList.remove("loading")}}}}
+const PAL_TABS=[["src","Источники"],["ents","Сущности"],["graph","Граф связей"],["chain","Цепочка"],["time","Хронология"],["audit","Журнал аудита"],["tools","Все инструменты"]];
+function palItems(){const it=[];PAL_TABS.forEach(([t,l])=>it.push({g:"Раздел",l,f:()=>setTab(t)}));
+ [["Проверка фото",openPhotoCheck],["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Berkeley Protocol",openBerkeley],["Журнал передачи",openCustody],["Журнал ИИ",openAiLog],
+  ["Когнитивные искажения",openBias],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Матрица гипотез",openAch],
+  ["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["ИИ-сводка",openAi],["Настройки",openSettings]].forEach(([l,f])=>it.push({g:"Окно",l,f}));
+ [["Отчёт HTML","report"],["Отчёт Word","docx"],["Отчёт PDF","pdf"],["Без персональных данных: HTML","report_redacted"],["Веб-архив WARC","warc"],["Пакет доказательств ZIP","evidence"],["Пакет кейса с подписью","package"]].forEach(([l,k])=>it.push({g:"Экспорт",l,f:()=>dl(k)}));
+ TOOLS.forEach(t=>it.push({g:"Инструмент · "+t.cat,l:t.tn,s:t.td,f:()=>goStep("tool:"+t.id)}));
+ (cases||[]).forEach(c=>it.push({g:"Кейс",l:c.name,f:()=>{cur=c;SEL=null;renderCases();refresh()}}));return it}
+function openPalette(){const b=modal("Команды",`<input id="pal" placeholder="Найти раздел, окно, инструмент, кейс…" aria-label="Поиск команды" autocomplete="off"><div id="pall" class="pall" role="listbox"></div><div class="mu" style="font-size:12px;margin-top:6px">↑↓ — выбрать · Enter — открыть · Esc — закрыть</div>`);
+ b.closest(".modal").classList.add("palm");const all=palItems();let shown=[],idx=0;
+ const draw=()=>{const q=b.querySelector("#pal").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  shown=all.filter(x=>q.every(w=>(x.l+" "+x.g+" "+(x.s||"")).toLowerCase().includes(w))).slice(0,60);idx=Math.min(idx,Math.max(0,shown.length-1));
+  b.querySelector("#pall").innerHTML=shown.map((x,i)=>`<div class="pali ${i===idx?"on":""}" role="option" aria-selected="${i===idx}" data-pi="${i}"><span>${esc(x.l)}</span><small>${esc(x.g)}</small></div>`).join("")||'<div class="mu" style="padding:10px">Ничего не найдено</div>';
+  const on=b.querySelector(".pali.on");if(on)on.scrollIntoView({block:"nearest"})};
+ const run=i=>{const x=shown[i];if(!x)return;closeModal();setTimeout(x.f,30)};
+ b.querySelector("#pal").oninput=()=>{idx=0;draw()};
+ b.querySelector("#pal").onkeydown=e=>{if(e.key==="ArrowDown"){idx=Math.min(shown.length-1,idx+1);draw();e.preventDefault()}if(e.key==="ArrowUp"){idx=Math.max(0,idx-1);draw();e.preventDefault()}if(e.key==="Enter"){run(idx);e.preventDefault()}};
+ b.onclick=e=>{const p=e.target.closest("[data-pi]");if(p)run(+p.dataset.pi)};draw();setTimeout(()=>b.querySelector("#pal").focus(),30)}
+addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&!e.altKey&&(e.key==="k"||e.key==="K"||e.code==="KeyK")&&ME){e.preventDefault();openPalette()}});
 let TLMODE="list";
 const tlSwitch=()=>`<div class="tlsw" role="group" aria-label="Вид хронологии"><button class="ghost ${TLMODE!=="lanes"?"on":""}" data-tlm="list">Список</button><button class="ghost ${TLMODE==="lanes"?"on":""}" data-tlm="lanes">Дорожки</button></div>`;
 document.addEventListener("click",e=>{const b=e.target.closest("#tline [data-tlm]");if(b){TLMODE=b.dataset.tlm;renderTimeline()}});
@@ -3271,8 +3422,14 @@ async function chainWeights(){if(!cur||!CHAIN.some(s=>s.kind==="conclusion"))ret
   box.innerHTML=`<div class="cwrow"><span class="cwb ${WCL[v["Оценка"]]}">Вес ${v["Вес"]} · ${v["Оценка"]}</span><span class="mu">независимых опор: ${v["Независимых опор"]}</span>
    <select data-icd="p" data-step="${id}" aria-label="Вероятность по шкале ICD 203"><option value="">вероятность…</option>${ICD.map(([k,l,r])=>`<option value="${k}" ${v.p===k?"selected":""}>${l} (${r})</option>`).join("")}</select>
    <select data-icd="conf" data-step="${id}" aria-label="Уверенность аналитика"><option value="">уверенность…</option>${Object.entries(ICDC).map(([k,l])=>`<option value="${k}" ${v.conf===k?"selected":""}>${l}</option>`).join("")}</select></div>
-   ${v["Слабые места"].map(x=>`<div class="cww">${esc(x)}</div>`).join("")}${v["Расплывчатые слова"].map(x=>`<div class="cww">«${esc(x["Слово"])}» — ${esc(x["Совет"])}</div>`).join("")}`;
+   ${v["Слабые места"].map(x=>`<div class="cww">${esc(x)}</div>`).join("")}${v["Расплывчатые слова"].map(x=>`<div class="cww">«${esc(x["Слово"])}» — ${esc(x["Совет"])}</div>`).join("")}
+   <div class="cwrow rvw"><span class="mu">Второй аналитик:</span><b>${(v["Проверка"]||{}).status==="confirmed"?"подтвердил":(v["Проверка"]||{}).status==="disputed"?"возразил":"не проверял"}</b>${(v["Проверка"]||{}).by?`<span class="mu">${esc(v["Проверка"].by)} · ${esc((v["Проверка"].ts||"").slice(0,16))}${v["Проверка"].comment?" — "+esc(v["Проверка"].comment):""}</span>`:""}
+    <button class="ghost" data-rv="confirmed" data-step="${id}">Подтверждаю</button><button class="ghost" data-rv="disputed" data-step="${id}">Возражаю</button></div>`;
   card.querySelector(".cact").before(box)}}
+document.addEventListener("click",async e=>{const b=e.target.closest("#p-chain [data-rv]");if(!b)return;e.stopPropagation();
+ let by=ME&&ME.reviewer?ME.username:prompt("Кто проверял вывод? Имя второго аналитика (попадёт в журнал аудита)",(ME&&ME.username)||"");if(by===null)return;
+ const comment=prompt(b.dataset.rv==="confirmed"?"Комментарий (необязательно)":"Что не так с выводом?","");if(comment===null)return;
+ try{await api("review",{case:cur.id,step:+b.dataset.step,status:b.dataset.rv,by,comment});toast("Проверка записана","ok");renderChain()}catch(x){toast(x.message,"bad")}},true);
 document.addEventListener("change",async e=>{const s=e.target.closest("#p-chain [data-icd]");if(!s)return;
  try{await api("icd",{case:cur.id,step:+s.dataset.step,[s.dataset.icd]:s.value});toast("Оценка сохранена","ok")}catch(x){toast(x.message,"bad")}});
 async function openBias(){if(!cur)return toast("Сначала выберите кейс","bad");
@@ -3483,11 +3640,11 @@ function md(t){const L=esc(t).split("\n");let h="",inT=false,inL=false,inC=false
 async function openAi(){if(!cur)return toast("Сначала выберите кейс","bad");const s=await api("settings");
  const b=modal("ИИ-сводка кейса",`<div class="hint" style="margin-bottom:10px">Claude прочитает источники, сущности, хронологию и пересечения кейса и составит сводку: главное, ключевые сущности, связи, слабые места и следующие шаги.
   <br><b style="color:var(--warn)">Данные кейса будут отправлены в Anthropic API</b>. Запрос тратит кредиты вашего аккаунта Anthropic по его тарифу — Provenio ничего не берёт. (модель ${esc(s.ai_model||"claude-opus-5-5")}). ${s.keys.anthropic?"Ключ задан.":"Ключ не задан. Добавьте его в настройках."}</div>
-  <div class="row"><button class="btn" id="ago" ${s.keys.anthropic?"":"disabled"}>Составить сводку</button><button class="ghost" id="asave" hidden>В кейс</button><button class="ghost" id="acopy" hidden>⧉ Копировать</button></div>
+  <div class="row"><button class="btn" id="ago" ${s.keys.anthropic?"":"disabled"}>Составить сводку</button><button class="ghost" id="aloc" title="Ollama на этом компьютере: данные никуда не отправляются">Локальной моделью</button><button class="ghost" id="asave" hidden>В кейс</button><button class="ghost" id="acopy" hidden>⧉ Копировать</button></div>
   <div class="prog ind" id="ap" hidden style="margin-top:12px"><i></i></div><div class="pmsg" id="am"></div><div class="md" id="ares" style="margin-top:10px"></div>`);
  let jid=null,text="";
- b.querySelector("#ago").onclick=async ev=>{ev.target.classList.add("loading");b.querySelector("#ap").hidden=false;
-  try{const r=await api("ai_summary",{case:cur.id});jid=r.id;const f=await waitJob(r.id,x=>b.querySelector("#am").textContent=x.msg||"");
+ b.querySelector("#aloc").onclick=b.querySelector("#ago").onclick=async ev=>{ev.target.classList.add("loading");b.querySelector("#ap").hidden=false;
+  try{const r=await api("ai_summary",{case:cur.id,local:ev.target.id==="aloc"});jid=r.id;const f=await waitJob(r.id,x=>b.querySelector("#am").textContent=x.msg||"");
    b.querySelector("#ap").hidden=true;ev.target.classList.remove("loading");
    if(f.state!=="done"){b.querySelector("#am").innerHTML=`<span style="color:var(--bad)">${esc(f.error||f.state)}</span>`;return}
    text=f.result.summary;b.querySelector("#ares").innerHTML=md(text);
@@ -3741,7 +3898,8 @@ function openDocs(){const b=modal("Документы",`<div class="docs">${Obje
  b.onclick=e=>{const d=e.target.closest("[data-doc]");if(d)openDoc(d.dataset.doc)}}
 const eye=id=>`<div class="pw"><input id="${id}" type="password" autocomplete="${id==="ap"?"current-password":"new-password"}"><button type="button" data-eye="${id}" title="Показать пароль">Показать</button></div>`;
 function pwScore(p){let s=0;if(p.length>=8)s++;if(p.length>=12)s++;if(/[a-zа-я]/.test(p)&&/[A-ZА-Я]/.test(p))s++;if(/\d/.test(p))s++;if(/[^\w\s]/.test(p))s++;return Math.min(4,s)}
-async function showAuth(){STARTED&&closeModal();const a=$("#auth");a.hidden=false;let st;
+async function showAuth(){const RV=new URLSearchParams(location.search).get("rv");if(RV&&PLAT==="lan")return reviewerJoin(RV);
+ STARTED&&closeModal();const a=$("#auth");a.hidden=false;let st;
  try{st=await aget("auth/status")}catch(x){$("#abox").innerHTML=`<div class="aerr">${esc(x.message)}</div>`;return}
  const box=$("#abox"),today=new Date().toISOString().slice(0,10);
  if(!st.exists){box.innerHTML=`<h2><small>Provenio __VER__</small>Создайте аккаунт</h2>
@@ -3789,6 +3947,12 @@ function termsUpdate(){const b=modal("Обновлены условия",`<div c
  b.closest(".modal-bg").onclick=null;
  b.onclick=async e=>{const d=e.target.closest("[data-doc]");if(d)return openDoc(d.dataset.doc);
   if(e.target.id==="tacc"){await api("auth/accept_terms",{});closeModal()}if(e.target.id==="tdec")logout()}}
+function reviewerJoin(rv){const a=$("#auth");a.hidden=false;const box=$("#abox");
+ box.innerHTML=`<h2><small>Provenio __VER__</small>Проверка кейса</h2><div class="sub">Вас пригласили проверить выводы расследования. Вы сможете смотреть источники, граф, цепочку и подтверждать или оспаривать выводы — менять кейс нельзя.</div>
+  <label class="f">Ваше имя<input id="rvn" maxlength="60" autocomplete="name"></label><button class="btn" id="rvgo" style="width:100%;margin-top:10px">Войти как проверяющий</button><div class="aerr" id="rverr"></div>`;
+ const go=async()=>{try{const r=await aget("auth/review",{rv,name:$("#rvn").value});enter(r);document.body.classList.add("reviewer");
+   const bn=document.createElement("div");bn.className="rvbanner";bn.textContent="Режим проверяющего: только просмотр и подтверждение выводов · "+r.user.username;document.body.prepend(bn)}catch(x){$("#rverr").textContent=x.message}};
+ $("#rvgo").onclick=go;$("#rvn").onkeydown=e=>{if(e.key==="Enter")go()};setTimeout(()=>$("#rvn").focus(),50)}
 async function logout(){try{await api("auth/logout",{})}catch(x){}T=PAGE_T;ME=null;cases=[];cur=null;st=null;closeModal();showAuth()}
 $("#logout").onclick=logout;$("#docsb").onclick=openDocs;
 function accountSection(){return `<div class="sec" style="margin-top:14px"><b>Аккаунт</b>
@@ -4179,6 +4343,9 @@ async function openPhone(){let s;try{s=await api("lan")}catch(x){return toast(x.
    <div class="row" style="gap:8px;margin-top:12px"><button class="btn" id="lanon">${s.on?"Выключить доступ":"Включить доступ"}</button>
     ${s.on?`<button class="ghost" id="lanrot" title="Старые QR-коды и иконки на телефонах перестанут работать">Сменить ключ</button>`:""}</div>
    <label class="cons" style="margin-top:10px"><input type="checkbox" id="lanauto" ${s.autostart?"checked":""}> <span>Включать при запуске Provenio (чтобы иконка на телефоне работала сразу)</span></label>
+   <div class="sec" style="margin-top:14px"><b>Проверяющий («четыре глаза»)</b><div class="hint">Коллега в той же сети откроет кейсы только для чтения и подтвердит или оспорит выводы. Пароль ему не нужен — только ссылка.</div>
+    ${s.on?(s.review_url?`<div class="row" style="gap:12px;align-items:flex-start;margin-top:8px"><div style="background:#fff;padding:6px;display:inline-block">${s.review_qr}</div><div><code style="word-break:break-all">${esc(s.review_url)}</code><div class="pmsg">Проверяющих сейчас: ${s.reviewers}</div><button class="ghost" id="rvoff" style="margin-top:6px">Отозвать ссылку</button></div></div>`
+     :`<button class="ghost" id="rvon" style="margin-top:8px">Создать ссылку для проверяющего</button>`):'<div class="pmsg">Сначала включите доступ.</div>'}</div>
    <div class="toolnote" style="margin-top:12px">Доступ только из локальной сети и только с ключом из QR-кода, затем — пароль аккаунта. Выключение сразу закрывает доступ и выходит из аккаунта на телефонах.
    Соединение в домашней сети не шифруется — не включайте доступ в общественном Wi-Fi.
    При первом включении Windows спросит разрешение для Provenio — разрешите <b>частные сети</b>. XSS-лаборатория работает только на компьютере.</div></div>
@@ -4187,6 +4354,8 @@ async function openPhone(){let s;try{s=await api("lan")}catch(x){return toast(x.
    <div class="pmsg">Телефонов в аккаунте: ${s.phones}</div>`:`<div class="empty" style="padding:30px 10px"><b>Доступ выключен</b>Включите, чтобы показать QR-код</div>`}</div></div>`);
  b.onclick=async e=>{const t=e.target;
   if(t.id==="lanon"){t.classList.add("loading");try{await api("lan",{action:s.on?"stop":"start"});openPhone()}catch(x){toast(x.message,"bad");t.classList.remove("loading")}}
+  if(t.id==="rvon"){await api("lan",{action:"review_on"});openPhone();return}
+  if(t.id==="rvoff"){await api("lan",{action:"review_off"});openPhone();return}
   if(t.id==="lanrot"){if(!confirm("Сменить ключ? Телефоны выйдут из аккаунта, понадобится отсканировать новый QR-код."))return;await api("lan",{action:"rotate"});openPhone()}};
  b.querySelector("#lanauto").onchange=e=>api("lan",{action:"autostart",value:e.target.checked})}
 $("#phoneb").onclick=openPhone;if(LANMODE)$("#phoneb").hidden=true;

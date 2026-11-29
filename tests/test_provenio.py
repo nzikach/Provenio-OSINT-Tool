@@ -1696,5 +1696,105 @@ class CorpMoneyTests(unittest.TestCase):
         self.assertEqual((r["Версий"], r["Авторов правок"]), (2, 2))
 
 
+class TeamTests(unittest.TestCase):
+    """3.5 (H): Ed25519, подписанный пакет кейса, «четыре глаза», наблюдения, планы, режим проверяющего."""
+
+    def test_ed25519_rfc8032_vector(self):
+        import provenio_team as TM
+        sec = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        pub = TM.ed_public(sec)
+        self.assertEqual(pub.hex(), "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        sig = TM.ed_sign(sec, b"")
+        self.assertEqual(sig.hex(), "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb882"
+                                    "1590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+        self.assertTrue(TM.ed_verify(pub, b"", sig))
+        self.assertFalse(TM.ed_verify(pub, b"x", sig))
+
+    def _case(self, s, name="Пакет"):
+        c = s.add_case(name)
+        dg, fn = s._save_snapshot(b"<p>alice@example.org</p>", "html")
+        sid = s.db.execute("INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,kind,ctype) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (c, "https://a.example/", "https://a.example/", "2026-01-11 10:00:00 UTC",
+                                                            "OK 200", "A", dg, 24, fn, "web", "text/html")).lastrowid
+        s._link_entities(c, sid, {("email", "alice@example.org")})
+        s.db.commit()
+        st = s.chain_add(c, "source", "Страница", ref=str(sid))
+        s.chain_add(c, "conclusion", "Почта принадлежит Алисе", parent_id=st)
+        return c, sid
+
+    def test_package_roundtrip_and_tamper(self):
+        import provenio_team as TM
+        s = new_store()
+        c, sid = self._case(s)
+        blob = TM.build_package(s, s.case(c), "Аналитик")
+        chk = TM.check_package(blob)
+        chk.pop("_z")
+        self.assertTrue(chk["Можно доверять"])
+        self.assertTrue(chk["Это ваш ключ"])
+        r = TM.import_package(s, blob)
+        nc = r["Кейс в Provenio"]
+        self.assertEqual(r["Добавлено источников"], 1)
+        self.assertEqual([e["value"] for e in s.entities(nc)], ["alice@example.org"])
+        self.assertEqual(len(s.chain(nc)), 2)
+        r2 = TM.import_package(s, blob, into_case=nc)          # повторное слияние не задваивает
+        self.assertEqual((r2["Добавлено источников"], r2["Уже были"]), (0, 1))
+        z_in = zipfile.ZipFile(io.BytesIO(blob))
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for n in z_in.namelist():
+                d = z_in.read(n)
+                if n == "case.json":
+                    d = d.replace(b"alice@example.org", b"mallory@example.org")
+                z.writestr(n, d)
+        bad = TM.check_package(out.getvalue())
+        self.assertFalse(bad["Можно доверять"])
+        self.assertIn("case.json", bad["Изменённые файлы"])
+        with self.assertRaises(ValueError):
+            TM.import_package(s, out.getvalue())
+
+    def test_four_eyes_in_weights_and_report(self):
+        import provenio_analysis as AN
+        import provenio_report as RP
+        import provenio_team as TM
+        s = new_store()
+        c, _ = self._case(s)
+        step = next(x["id"] for x in s.chain(c) if x["kind"] == "conclusion")
+        with self.assertRaises(ValueError):
+            TM.review_set(s, c, step, "confirmed", "")
+        TM.review_set(s, c, step, "disputed", "Борис", "нужен второй источник")
+        w = AN.conclusion_weights(s, c)[str(step)]["Проверка"]
+        self.assertEqual((w["status"], w["by"]), ("disputed", "Борис"))
+        self.assertIn("возразил Борис", RP.report_extras(s, s.case(c)))
+
+    def test_watch_reports_only_new_items(self):
+        import provenio_team as TM
+        s = new_store()
+        c = s.add_case("Наблюдение")
+        state = {"items": ["github.com/alice"]}
+        T.TOOLS["_fake_watch"] = lambda p: {"found": list(state["items"])}
+        try:
+            lst = TM.watch_set(s, c, "_fake_watch", "alice", 60)
+            w = lst[0]
+            self.assertEqual(TM.watch_run(s, w), [])                 # первый запуск — запоминает
+            state["items"].append("vk.com/alice")
+            self.assertEqual(TM.watch_run(s, w), ["vk.com/alice"])
+            self.assertTrue(any("vk.com/alice" in n["text"] for n in s.db.execute("SELECT text FROM notifications")))
+        finally:
+            T.TOOLS.pop("_fake_watch", None)
+
+    def test_taskbooks_and_reviewer_rules(self):
+        import provenio_team as TM
+        import provenio_ui as U
+        s = new_store()
+        c = s.add_case("План")
+        st_ = TM.taskbook_mark(s, c, "photo", 1, True)
+        self.assertTrue(next(b for b in st_ if b["id"] == "photo")["steps"][1]["done"])
+        self.assertTrue(U.reviewer_ok("state", {}))
+        self.assertTrue(U.reviewer_ok("review", {"case": 1}))
+        self.assertFalse(U.reviewer_ok("add", {"url": "x"}))
+        self.assertFalse(U.reviewer_ok("job", {}))
+        self.assertFalse(U.reviewer_ok("chain", {"action": "delete", "id": 1}))
+
+
 if __name__ == "__main__":
     unittest.main()
