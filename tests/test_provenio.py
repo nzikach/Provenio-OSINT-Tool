@@ -620,72 +620,137 @@ class UniqueTests(unittest.TestCase):
             U.attribution("one.com")
 
 
-class LanTests(unittest.TestCase):
-    def test_qr_structure(self):
-        import provenio_lan as L
-        for text, size in (("HELLO", 21), ("x" * 60, 33), ("y" * 200, 57)):
-            g = L.qr_matrix(text)
-            self.assertEqual(len(g), size)
-            for r, c in ((0, 0), (0, size - 7), (size - 7, 0)):          # три поисковых узора 7×7
-                self.assertTrue(all(g[r][c + i] and g[r + 6][c + i] and g[r + i][c] and g[r + i][c + 6] for i in range(7)))
-                self.assertTrue(g[r + 3][c + 3])
-            self.assertTrue(g[size - 8][8])                               # «тёмный модуль»
-        self.assertIn("<svg", L.qr_svg("http://192.168.1.2:48765/?k=abc"))
+class CollabTests(unittest.TestCase):
+    """3.7: совместная работа над кейсом на расстоянии (вместо доступа с телефона)."""
+
+    def test_network_rules(self):
+        import provenio_collab as CO
+        self.assertTrue(CO.client_allowed("192.168.1.5"))
+        self.assertTrue(CO.client_allowed("10.0.0.7"))
+        self.assertTrue(CO.client_allowed("100.101.102.103"))          # Tailscale
+        self.assertFalse(CO.client_allowed("8.8.8.8"))
+        self.assertFalse(CO.client_allowed("127.0.0.1"))               # с этого компьютера — только через туннель
+        self.assertTrue(CO.client_allowed("127.0.0.1", tunnel_on=True))
+
+    def _store_two_cases(self):
+        s = new_store()
+        a, b = s.add_case("Наш"), s.add_case("Чужой")
+        ids = {}
+        for c in (a, b):
+            dg, fn = s._save_snapshot(f"<p>x{c}@example.org</p>".encode(), "html")
+            sid = s.db.execute("INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,kind,ctype) "
+                               "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (c, "https://a.example/", "https://a.example/", "2026-01-11 10:00:00 UTC",
+                                                                "OK 200", "A", dg, 24, fn, "web", "text/html")).lastrowid
+            s._link_entities(c, sid, {("email", f"x{c}@example.org")})
+            s.db.commit()
+            ids[c] = {"src": sid, "file": fn, "step": s.chain_add(c, "note", "шаг"),
+                      "ent": s.entities(c)[0]["id"]}
+        return s, a, b, ids
+
+    def test_guest_sees_only_invited_case(self):
+        import provenio_collab as CO
+        s, a, b, ids = self._store_two_cases()
+        ed = {"case": a, "role": "editor", "token": "t1"}
+        ok = lambda p, q=None, body=None: CO.check(s, p, q or {}, body or {}, ed)   # noqa: E731
+        self.assertEqual(ok("state", {"case": [str(a)]}), a)
+        self.assertEqual(ok("note", body={"id": ids[a]["src"], "note": "x"}), a)
+        self.assertEqual(ok("chain", body={"action": "delete", "id": ids[a]["step"]}), a)
+        self.assertEqual(ok("dossier", {"case": [str(a)], "id": [str(ids[a]["ent"])]}), a)
+        for path, q, body in (("state", {"case": [str(b)]}, {}),
+                              ("note", {}, {"id": ids[b]["src"], "note": "x"}),                 # источник чужого кейса
+                              ("chain", {}, {"action": "update", "id": ids[b]["step"], "title": "x"}),
+                              ("merge", {}, {"case": a, "keep": ids[a]["ent"], "other": ids[b]["ent"]}),
+                              ("settings", {}, {}), ("collab_admin", {}, {}), ("case", {}, {"name": "x"}),
+                              ("intersections", {}, {}), ("notifications", {}, {}), ("auth/password", {}, {}),
+                              ("labs", {}, {}), ("job", {}, {"name": "dns", "q": "x", "case": b})):
+            with self.assertRaises(CO.Denied, msg=path):
+                ok(path, q, body)
+        self.assertEqual(CO.case_of_file(s, ids[b]["file"]), b)
+        rv = {"case": a, "role": "reviewer", "token": "t2"}
+        self.assertEqual(CO.check(s, "state", {"case": [str(a)]}, {}, rv), a)
+        self.assertEqual(CO.check(s, "discuss", {}, {"case": a, "action": "comment", "text": "?"}, rv), a)
+        for path, body in (("add", {"case": a, "url": "https://x"}), ("note", {"id": ids[a]["src"], "note": "x"}),
+                           ("job", {"name": "dns", "q": "x"})):
+            with self.assertRaises(CO.Denied, msg=path):
+                CO.check(s, path, {}, body, rv)
+        jobs = {"j1": {"owner": "host"}}
+        with self.assertRaises(CO.Denied):
+            CO.check(s, "job_status", {"id": ["j1"]}, {}, ed, jobs)
+
+    def test_invites_presence_and_discussion(self):
+        import provenio_collab as CO
+        s, a, _, _ = self._store_two_cases()
+        inv = CO.invite_create(a, "editor", "Анна", 1)
+        self.assertEqual(CO.invite_by_token(inv["token"])["id"], inv["id"])
+        CO.invite_revoke(inv["id"])
+        self.assertIsNone(CO.invite_by_token(inv["token"]))
         with self.assertRaises(ValueError):
-            L.qr_matrix("z" * 400)
-        self.assertTrue(L.is_local_client("192.168.1.5"))
-        self.assertTrue(L.is_local_client("10.0.0.7"))
-        self.assertFalse(L.is_local_client("8.8.8.8"))
+            CO.invite_create(a, "admin")
+        CO.PRES.clear()
+        CO.beat("host", "Хозяин", "owner", False, a, "graph", {"id": "s1"})
+        r = CO.beat("g1", "Анна", "editor", True, a, "src")
+        self.assertEqual({p["name"] for p in r["peers"]}, {"Хозяин", "Анна"})
+        CO.record("host", "Хозяин", a, "add")
+        ev = CO.beat("g1", "Анна", "editor", True, a, "src", since=r["seq"])["events"]
+        self.assertEqual([e["text"] for e in ev], ["архивировал(а) страницу"])
+        self.assertEqual(CO.beat("host", "Хозяин", "owner", False, a, since=r["seq"])["events"], [])   # свои — не показываем
+        d = CO.discuss(s, a, {"action": "comment", "text": "Проверь домен", "target": {"kind": "source", "id": "s1"}}, "Анна", True)
+        cid = d["comments"][0]["id"]
+        CO.discuss(s, a, {"action": "reply", "id": cid, "text": "Ок"}, "Хозяин")
+        with self.assertRaises(ValueError):
+            CO.discuss(s, a, {"action": "delete", "id": cid}, "Борис", True)    # чужой комментарий гость не удалит
+        d = CO.discuss(s, a, {"action": "task", "title": "WHOIS", "assignee": "Анна", "due": "2000-01-01"}, "Хозяин")
+        self.assertTrue(d["tasks"][0]["overdue"])
+        CO.discuss(s, a, {"action": "task_set", "id": d["tasks"][0]["id"], "status": "done"}, "Анна", True)
+        self.assertEqual(CO.discuss_counts(s, a), {"open_comments": 1, "open_tasks": 0})
 
-    def test_lan_access_rules(self):
+    def test_guest_server_end_to_end(self):
         import http.client
-        import provenio_lan as LM
+        import provenio_collab as CO
         import provenio_ui as U
-        ip = LM.lan_ip()
-        if ip.startswith("127.") or not LM.is_local_client(ip):
-            self.skipTest("нет локальной сети")
-        st = U.lan_api({"action": "start"})
+        addrs = CO.local_addresses()
+        if not addrs:
+            self.skipTest("нет сетевого адреса")
+        ip = addrs[0]["ip"]
+        cid = U.S.add_case("Совместный")
+        other = U.S.add_case("Закрытый")
+        inv = CO.invite_create(cid, "editor", "тест", 1)
+        U.collab_admin({"action": "start"})
         try:
-            self.assertTrue(st["on"])
-            self.assertIn(st["url"].split("?k=")[1], st["url"])
-            host, key = f"{st['ip']}:{st['port']}", st["url"].split("?k=")[1]
+            port = U.COLLAB["port"]
 
-            def req(path, h=host, method="GET", body=None, tok=None):
-                c = http.client.HTTPConnection(st["ip"], st["port"], timeout=10)
+            def req(path, h=f"{ip}:{port}", method="GET", body=None, tok=None):
+                c = http.client.HTTPConnection(ip, port, timeout=10)
                 hd = {"Host": h, "Content-Type": "application/json"}
                 if tok:
                     hd["X-Token"] = tok
                 c.request(method, path, body=json.dumps(body).encode() if body is not None else None, headers=hd)
                 r = c.getresponse()
                 return r.status, r.read().decode("utf-8", "replace")
-            self.assertEqual(req("/?k=" + key, h="evil.example")[0], 403)    # чужой Host (DNS rebinding)
-            code, page = req("/")
-            self.assertEqual(code, 403)                                      # без ключа — только подсказка
-            self.assertIn("QR", page)
-            code, page = req("/?k=" + key)
+            self.assertEqual(req("/?inv=" + inv["token"], h="evil.example")[0], 403)   # DNS rebinding
+            self.assertEqual(req("/")[0], 403)
+            code, page = req("/?inv=" + inv["token"])
             self.assertEqual(code, 200)
-            self.assertIn('rel="manifest"', page)
-            self.assertIn('PLAT="lan"', page)
-            self.assertEqual(req(f"/manifest.webmanifest?k={key}")[0], 200)
-            tok_page = re.search(r'PAGE_T="([^"]+)"', page).group(1)
-            self.assertEqual(req("/api/cases", tok=tok_page)[0], 401)       # до входа — ничего
-            if not U.ACC.exists():
-                U.ACC.register("lanuser", "Str0ng-pass!", "Str0ng-pass!", "1990-01-01", True, True)
-                self.addCleanup(os.remove, U.ACC.path)        # следующий тест ждёт «чистую» установку
-                pw, name = "Str0ng-pass!", "lanuser"
-            else:
-                self.skipTest("аккаунт уже создан другим тестом")
-            code, body = req("/api/auth/login", method="POST", body={"username": name, "password": pw}, tok=tok_page)
+            self.assertIn('PLAT="guest"', page)
+            self.assertNotIn(U.TOKEN, page)                                         # токен хозяина гостю не отдаём
+            self.assertEqual(req("/api/auth/login", method="POST", body={"username": "x", "password": "y"}, tok=inv["token"])[0], 400)
+            code, body = req("/api/auth/join", method="POST", body={"inv": inv["token"], "name": "Анна"}, tok=inv["token"])
             self.assertEqual(code, 200)
-            phone = json.loads(body)["token"]
-            self.assertEqual(req("/api/cases", tok=phone)[0], 200)
-            self.assertTrue(U.SESSIONS[phone]["lan"])
-            U.lan_api({"action": "rotate"})                                  # смена ключа выкидывает телефоны
-            self.assertNotIn(phone, U.SESSIONS)
-            self.assertEqual(req("/?k=" + key)[0], 403)
+            g = json.loads(body)["token"]
+            code, body = req("/api/cases", tok=g)
+            self.assertEqual([c["id"] for c in json.loads(body)], [cid])
+            self.assertEqual(req(f"/api/state?case={other}", tok=g)[0], 403)
+            self.assertEqual(req(f"/api/state?case={cid}", tok=g)[0], 200)
+            self.assertEqual(req("/api/settings", tok=g)[0], 403)
+            self.assertEqual(req(f"/download/json?case={other}&t={g}")[0], 403)
+            self.assertEqual(req("/api/chain", method="POST", body={"action": "add", "case": cid, "kind": "note", "title": "от гостя"}, tok=g)[0], 200)
+            self.assertTrue(any(e["name"] == "Анна" and e["case"] == cid for e in CO.EVENTS))
+            self.assertIn(req("/api/cases", tok=U.TOKEN)[0], (401, 403))                 # токен страницы хозяина тут не работает
+            U.collab_admin({"action": "revoke", "id": inv["id"]})
+            self.assertIn(req("/api/cases", tok=g)[0], (401, 403))
         finally:
-            U.lan_api({"action": "stop"})
-        self.assertFalse(U.lan_api({})["on"])
+            U.collab_admin({"action": "stop"})
+        self.assertFalse(U.collab_admin({})["on"])
 
 
 class UITests(unittest.TestCase):
@@ -1789,11 +1854,6 @@ class TeamTests(unittest.TestCase):
         c = s.add_case("План")
         st_ = TM.taskbook_mark(s, c, "photo", 1, True)
         self.assertTrue(next(b for b in st_ if b["id"] == "photo")["steps"][1]["done"])
-        self.assertTrue(U.reviewer_ok("state", {}))
-        self.assertTrue(U.reviewer_ok("review", {"case": 1}))
-        self.assertFalse(U.reviewer_ok("add", {"url": "x"}))
-        self.assertFalse(U.reviewer_ok("job", {}))
-        self.assertFalse(U.reviewer_ok("chain", {"action": "delete", "id": 1}))
 
 
 class InterfaceLangThemeTests(unittest.TestCase):

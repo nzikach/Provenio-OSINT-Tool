@@ -32,7 +32,7 @@ import provenio_plus as X   # 2.1: фишинг, IP-радар, утечки, г
 import provenio_auth as A   # 2.2: локальная учётная запись
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
-import provenio_lan as LANM  # 2.6: интерфейс на телефоне через домашнюю сеть
+import provenio_collab as CB  # 3.7: совместная работа над кейсом на расстоянии
 import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
 import provenio_ai_local as AL  # 3.5: локальная модель Ollama
 import provenio_corp as CO  # 3.5: санкции, Offshore Leaks, реестры компаний, крипта, камеры, OSM
@@ -55,7 +55,7 @@ for _stream in (sys.stdout, sys.stderr):
 S = P.Store()
 LOCK = S.lock
 TOKEN = secrets.token_urlsafe(24)       # токен страницы: до входа открывает только вход/регистрацию и документы
-SESSIONS = {}                            # токены сеансов после входа (компьютер и телефоны): {токен: {user, lan}}
+SESSIONS = {}                            # токены сеансов после входа: {токен: {user, created}}, у гостей ещё guest, role, case
 ACC = A.Accounts(os.path.join(P.DATA_DIR, "account.json"))
 LEGAL_DOCS = {"terms": "TERMS.md", "privacy": "PRIVACY.md", "refund": "REFUND.md", "thirdparty": "THIRD_PARTY.md"}
 TL.configure(P.load_settings())
@@ -135,7 +135,8 @@ def start_job(body):
     jid = uuid.uuid4().hex[:12]
     job = TL.Job()
     rec = {"id": jid, "name": name, "q": str(body.get("q", ""))[:200], "job": job, "state": "running",
-           "result": None, "error": None, "started": time.time(), "saved": None}
+           "result": None, "error": None, "started": time.time(), "saved": None,
+           "owner": TOKEN_CTX.get(threading.get_ident())}
     params = {k: v for k, v in body.items() if k not in ("name", "case", "pivot", "autosave")}
     JOBS[jid] = rec
 
@@ -162,7 +163,8 @@ def start_custom(name, q, fn, saveable=True):
     jid = uuid.uuid4().hex[:12]
     job = TL.Job()
     rec = {"id": jid, "name": name, "q": str(q)[:200], "job": job, "state": "running", "result": None,
-           "error": None, "started": time.time(), "saved": None, "saveable": saveable}
+           "error": None, "started": time.time(), "saved": None, "saveable": saveable,
+           "owner": TOKEN_CTX.get(threading.get_ident())}
     JOBS[jid] = rec
 
     def work():
@@ -322,11 +324,6 @@ def monitor_loop():
         sec_init()
     except Exception:
         traceback.print_exc()
-    try:
-        if lan_cfg().get("autostart"):
-            lan_start()
-    except Exception:
-        traceback.print_exc()
     while True:
         time.sleep(30)
         threading.Thread(target=SEC.RW.check, daemon=True).start()   # сама решает, пора ли (раз в 6 ч)
@@ -344,98 +341,92 @@ def monitor_loop():
             threading.Thread(target=lambda: TM.watches_due(S), daemon=True).start()
 
 
-# ----------------------------------------------------------------- 2.6: «Открыть на телефоне» (домашняя сеть)
-LAN = {"srv": None, "ip": None, "port": None}
+# ----------------------------------------------------------------- 3.7: совместная работа на расстоянии
+COLLAB = {"srv": None, "port": None}
 
 
-def lan_cfg():
-    try:
-        with open(os.path.join(P.DATA_DIR, "lan.json"), encoding="utf-8") as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        d = {}
-    if not d.get("key"):
-        d["key"] = secrets.token_urlsafe(18)
-    d.setdefault("port", 48765)
-    d.setdefault("autostart", False)
-    return d
-
-
-def lan_save(d):
-    os.makedirs(P.DATA_DIR, exist_ok=True)
-    with open(os.path.join(P.DATA_DIR, "lan.json"), "w", encoding="utf-8") as f:
-        json.dump(d, f)
-
-
-def lan_url(d=None):
-    d = d or lan_cfg()
-    return f"http://{LAN['ip']}:{LAN['port']}/?k={d['key']}" if LAN["srv"] else ""
-
-
-def lan_start():
-    if LAN["srv"]:
+def collab_start():
+    if COLLAB["srv"]:
         return
-    d = lan_cfg()
-    ip = LANM.lan_ip()
-    if ip.startswith("127."):
-        raise ValueError("Компьютер не подключён к локальной сети (Wi-Fi или кабель)")
+    d = CB.cfg()
     try:
-        srv = LANM.ExclusiveServer((ip, int(d["port"])), LanHandler)
+        srv = CB.ExclusiveServer(("0.0.0.0", int(d["port"] or 0)), CollabHandler)
     except OSError:
-        srv = LANM.ExclusiveServer((ip, 0), LanHandler)        # порт занят — берём любой и запоминаем
-    srv.daemon_threads = True
+        srv = CB.ExclusiveServer(("0.0.0.0", 0), CollabHandler)     # порт занят — берём любой и запоминаем
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    LAN.update(srv=srv, ip=ip, port=srv.server_address[1])
-    d["port"] = LAN["port"]
-    lan_save(d)
-    S.audit("lan_on", f"http://{ip}:{LAN['port']}/")
-    print(f"[{time.strftime('%H:%M:%S')}] доступ с телефона включён: {ip}:{LAN['port']}", flush=True)
+    COLLAB.update(srv=srv, port=srv.server_address[1])
+    d["port"] = COLLAB["port"]
+    CB.cfg_save(d)
+    S.audit("collab_on", f"port={COLLAB['port']}")
+    print(f"[{time.strftime('%H:%M:%S')}] совместная работа включена: порт {COLLAB['port']}", flush=True)
 
 
-def lan_stop():
-    srv = LAN["srv"]
+def collab_stop():
+    CB.tunnel_stop()
+    srv = COLLAB["srv"]
     if srv:
-        LAN.update(srv=None)
+        COLLAB.update(srv=None)
         threading.Thread(target=srv.shutdown, daemon=True).start()
-        for t in [t for t, s in SESSIONS.items() if s.get("lan")]:
-            SESSIONS.pop(t, None)                       # телефоны выходят из аккаунта
-        S.audit("lan_off", "")
+        S.audit("collab_off", "")
+    for t in [t for t, x in SESSIONS.items() if x.get("guest")]:
+        SESSIONS.pop(t, None)                       # гости выходят
+        CB.PRES.pop(t, None)
 
 
-def lan_api(body):
+def collab_links(inv):
+    if not COLLAB["srv"]:
+        return []
+    out = [{"kind": x["kind"], "label": x["label"], "url": f"http://{x['ip']}:{COLLAB['port']}/?inv={inv['token']}"}
+           for x in CB.local_addresses()]
+    if CB.tunnel_on():
+        out.insert(0, {"kind": "tunnel", "label": "Интернет (туннель Cloudflare)", "url": f"{CB.TUN['url']}/?inv={inv['token']}"})
+    return out
+
+
+def collab_admin(body):
+    body = body or {}
     a = body.get("action")
-    d = lan_cfg()
     if a == "start":
-        lan_start()
+        collab_start()
     elif a == "stop":
-        lan_stop()
-    elif a == "rotate":
-        d["key"] = secrets.token_urlsafe(18)
-        lan_save(d)
-        for t in [t for t, s in SESSIONS.items() if s.get("lan")]:
+        collab_stop()
+    elif a == "tunnel_on":
+        collab_start()
+        S.audit("collab_tunnel_on", CB.tunnel_start(COLLAB["port"]))
+    elif a == "tunnel_off":
+        CB.tunnel_stop()
+    elif a == "invite":
+        cid = int(body["case"])
+        case_by_id(cid)
+        inv = CB.invite_create(cid, body.get("role", "editor"), body.get("label", ""), body.get("days", 7))
+        S.audit("collab_invite", f"case={cid} role={inv['role']} {inv['label']}")
+    elif a == "revoke":
+        iid = str(body.get("id", ""))
+        CB.invite_revoke(iid)
+        for t in [t for t, x in SESSIONS.items() if x.get("guest") and x.get("invite") == iid]:
             SESSIONS.pop(t, None)
-        S.audit("lan_key_rotated", "")
-    elif a == "autostart":
-        d["autostart"] = bool(body.get("value"))
-        lan_save(d)
-    elif a == "review_on":
-        d["review_key"] = secrets.token_urlsafe(18)
-        lan_save(d)
-        S.audit("reviewer_link_created", "")
-    elif a == "review_off":
-        d["review_key"] = ""
-        lan_save(d)
-        for t in [t for t, s in SESSIONS.items() if s.get("role") == "reviewer"]:
+            CB.PRES.pop(t, None)
+        S.audit("collab_revoke", iid)
+    elif a == "kick":
+        for t in [t for t, x in SESSIONS.items() if x.get("guest") and x.get("sid") == body.get("sid")]:
+            S.audit("collab_kick", SESSIONS[t]["user"])
             SESSIONS.pop(t, None)
-        S.audit("reviewer_link_removed", "")
-    d = lan_cfg()
-    url = lan_url(d)
-    rurl = f"http://{LAN['ip']}:{LAN['port']}/?rv={d['review_key']}" if LAN["srv"] and d.get("review_key") else ""
-    return {"on": bool(LAN["srv"]), "url": url, "ip": LAN["ip"], "port": LAN["port"], "autostart": d["autostart"],
-            "review_url": rurl, "review_qr": LANM.qr_svg(rurl, scale=4) if rurl else "",
-            "reviewers": sum(1 for s in SESSIONS.values() if s.get("role") == "reviewer"),
-            "qr": LANM.qr_svg(url, scale=5) if url else "",
-            "phones": sum(1 for s in SESSIONS.values() if s.get("lan"))}
+            CB.PRES.pop(t, None)
+    elif a == "allow_tools":
+        d = CB.cfg()
+        d["allow_tools"] = bool(body.get("value"))
+        CB.cfg_save(d)
+    d = CB.cfg()
+    names = {c["id"]: c["name"] for c in S.cases()}
+    guests = [x for x in SESSIONS.values() if x.get("guest")]
+    return {"on": bool(COLLAB["srv"]), "port": COLLAB["port"], "addresses": CB.local_addresses() if COLLAB["srv"] else [],
+            "tunnel": CB.TUN["url"] if CB.tunnel_on() else "", "cloudflared": bool(CB.cloudflared_path()),
+            "allow_tools": d["allow_tools"],
+            "invites": [{k: i[k] for k in ("id", "case", "role", "label", "created", "expires")} |
+                        {"case_name": names.get(i["case"], "?"), "links": collab_links(i),
+                         "online": [g["user"] for g in guests if g.get("invite") == i["id"]]}
+                        for i in d["invites"] if CB.invite_valid(i)],
+            "guests": [{"sid": g["sid"], "name": g["user"], "role": g["role"], "case": names.get(g["case"], "?")} for g in guests]}
 
 
 # ----------------------------------------------------------------- 2.5: якоря, свидетель, гипотезы, геопазл
@@ -498,8 +489,8 @@ def unique_api(path, q, body):
             return r
         return start_custom("witness", src["url"], work, saveable=False)
     if path == "review":
-        s = SESSIONS.get(TOKEN_CTX.get(threading.get_ident()) or "") or {}
-        by = s.get("reviewer") or body.get("by") or current_user()
+        _, s = session_now()
+        by = s.get("user") if s.get("guest") else (body.get("by") or current_user())
         return TM.review_set(S, int(body["case"]), int(body["step"]), body.get("status", ""), by, body.get("comment", ""))
     if path == "watches":
         cid = int(body.get("case") or qv("case") or 0)
@@ -640,25 +631,17 @@ def legal_doc(name):
         return {"name": name, "text": f.read()}
 
 
-REVIEW_READ = {"cases", "state", "timeline", "chain", "weights", "contradictions", "case_images", "berkeley", "mediacard",
-               "bias", "ai_log", "custody", "info", "netmode", "taskbooks", "versions", "diff", "dossier", "job_status",
-               "intersections", "graph", "notifications", "auth/logout", "auth/me"}
-TOKEN_CTX = {}   # поток → токен сеанса текущего запроса (кто подтверждает вывод)
+TOKEN_CTX = {}   # поток → токен сеанса текущего запроса (кто действует: хозяин или гость)
 
 
-def reviewer_ok(path, body):
-    """Проверяющий по ссылке: только чтение кейса и подтверждение выводов."""
-    base = path.split("?")[0]
-    if base == "review":
-        return True
-    if body and base not in ("auth/logout",):
-        return False
-    return base in REVIEW_READ
+def session_now():
+    tok = TOKEN_CTX.get(threading.get_ident()) or ""
+    return tok, SESSIONS.get(tok) or {}
 
 
-def new_session(user, lan=False):
+def new_session(user):
     tok = secrets.token_urlsafe(32)
-    SESSIONS[tok] = {"user": user["username"], "lan": lan, "created": time.time()}
+    SESSIONS[tok] = {"user": user["username"], "created": time.time()}
     return {"token": tok, "user": user}
 
 
@@ -707,21 +690,28 @@ def save_prefs(body):
     return {"lang": st["ui_lang"], "theme": st["theme"]}
 
 
-def auth_api(path, body, logged_in, lan=False):
-    """Запросы, доступные до входа (с токеном страницы)."""
+def auth_api(path, body, logged_in, guest=False):
+    """Запросы, доступные до входа (с токеном страницы или приглашением)."""
+    if guest and path not in ("auth/status", "auth/join", "legal"):
+        raise ValueError("Недоступно гостю")
     if path == "auth/status":
+        if guest:
+            return {"guest": True, "exists": True, "logged_in": logged_in, "platform": "guest"}
         return {**ACC.public(), "logged_in": logged_in, "platform": PLATFORM}
-    if path == "auth/review":
-        rk = lan_cfg().get("review_key") or ""
-        if not lan or not rk or not secrets.compare_digest(str(body.get("rv", "")), rk):
-            raise ValueError("Ссылка проверяющего недействительна — попросите новую")
+    if path == "auth/join":
+        inv = CB.invite_by_token(body.get("inv"))
+        if not guest or not inv:
+            raise ValueError("Приглашение недействительно или истекло — попросите новое")
         name = " ".join(str(body.get("name", "")).split())[:60]
         if len(name) < 2:
-            raise ValueError("Представьтесь: имя попадёт в журнал аудита")
+            raise ValueError("Представьтесь: имя увидят участники и журнал аудита")
+        c = case_by_id(inv["case"])
         tok = secrets.token_urlsafe(32)
-        SESSIONS[tok] = {"user": name, "lan": True, "created": time.time(), "role": "reviewer", "reviewer": name}
-        S.audit("reviewer_login", name)
-        return {"token": tok, "user": {"username": name, "reviewer": True, "terms_version": "-", "current_terms": "-"}}
+        SESSIONS[tok] = {"user": name, "guest": True, "created": time.time(), "role": inv["role"], "case": inv["case"],
+                         "invite": inv["id"], "sid": secrets.token_hex(4), "token": tok}
+        S.audit("collab_join", f"{name} role={inv['role']} case={inv['case']}")
+        return {"token": tok, "user": {"username": name, "guest": True, "role": inv["role"], "case": inv["case"],
+                                       "case_name": c["name"], "terms_version": "-", "current_terms": "-"}}
     if path == "auth/register":
         user = ACC.register(body.get("username"), body.get("password"), body.get("password2"), body.get("birth"),
                             body.get("accept_terms"), body.get("accept_privacy"))
@@ -729,11 +719,11 @@ def auth_api(path, body, logged_in, lan=False):
         cur["check_updates"] = body.get("check_updates") is True   # только по явному согласию
         TL.configure(P.save_settings(cur))
         S.audit("account_created", f"user={user['username']} terms={A.TERMS_VERSION} age_verified=18+")
-        return new_session(user, lan)
+        return new_session(user)
     if path == "auth/login":
         user = ACC.login(body.get("username"), body.get("password"))
-        S.audit("login", f"user={user['username']}" + (" (телефон, домашняя сеть)" if lan else ""))
-        return new_session(user, lan)
+        S.audit("login", f"user={user['username']}")
+        return new_session(user)
     if path == "legal":
         return legal_doc(body.get("doc"))
     raise KeyError(path)
@@ -775,7 +765,7 @@ def account_api(path, body, tok=""):
         SEC.CT.load()
         SEC.RW.cfg.update({"keywords": [], "seen": {}, "last": 0})
         SESSIONS.clear()
-        lan_stop()
+        collab_stop()
         return {"deleted": True, "left": failed}
     raise KeyError(path)
 
@@ -1055,8 +1045,18 @@ def api(path, q, body):
         return labs_api(path, q, body)
     if path in ("ct", "ransom_watch"):
         return sec_api(path, body)
-    if path == "lan":
-        return lan_api(body)
+    if path == "collab_admin":
+        return collab_admin(body)
+    if path == "collab":
+        tok, s = session_now()
+        cid = int((body or {}).get("case") or qv("case") or 0)
+        out = CB.beat(tok, s.get("user") or current_user(), s.get("role") or "owner", bool(s.get("guest")), cid,
+                      (body or {}).get("tab"), (body or {}).get("focus"), int((body or {}).get("since") or 0))
+        out["discuss"] = CB.discuss_counts(S, cid) if cid else {}
+        return out
+    if path == "discuss":
+        _, s = session_now()
+        return CB.discuss(S, int((body or {}).get("case") or qv("case")), body, s.get("user") or current_user(), bool(s.get("guest")))
     if path == "perf":     # локальный замер плавности интерфейса → журнал (никуда не отправляется)
         print(f"[{time.strftime('%H:%M:%S')}] замер интерфейса: " + json.dumps(body, ensure_ascii=False)[:1500], flush=True)
         return {}
@@ -1232,12 +1232,12 @@ class Handler(BaseHTTPRequestHandler):
     def token(self, q):
         return self.headers.get("X-Token") or (q.get("t") or [""])[0]
 
-    lan = False
+    guest = False
 
     def authorized(self, q):
-        """Только после входа: токен сеанса, выданный при входе/регистрации."""
+        """Только после входа: токен сеанса, выданный при входе/регистрации (или гостю — по приглашению)."""
         s = SESSIONS.get(self.token(q))
-        return self.host_ok() and bool(s) and s.get("lan", False) == self.lan
+        return self.host_ok() and bool(s) and s.get("guest", False) == self.guest
 
     def page_token_ok(self, q):
         return self.host_ok() and (secrets.compare_digest(self.token(q), TOKEN) or self.authorized(q))
@@ -1269,19 +1269,13 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/":
                 if not self.host_ok():
                     return self.out(403, "forbidden", "text/plain")
-                head = ""
-                if self.lan:
-                    k = urllib.parse.quote((q.get("k") or [""])[0])
-                    head = (f'<link rel="manifest" href="/manifest.webmanifest?k={k}"><meta name="apple-mobile-web-app-capable" content="yes">'
-                            '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
-                            '<meta name="apple-mobile-web-app-title" content="Provenio"><meta name="theme-color" content="#0a0a0a">'
-                            '<link rel="apple-touch-icon" href="/icon.png">')
+                page_tok = TOKEN if not self.guest else (q.get("inv") or [""])[0]
                 st = P.load_settings()
                 lang = st.get("ui_lang") if st.get("ui_lang") in LANG_CODES else ""
                 theme = st.get("theme") if st.get("theme") in ("dark", "light", "system") else "dark"
-                return self.out(200, PAGE.replace("__TOKEN__", TOKEN).replace("__VER__", P.APP_VERSION)
+                return self.out(200, PAGE.replace("__TOKEN__", page_tok).replace("__VER__", P.APP_VERSION)
                                 .replace("__LANG__", lang).replace("__THEME__", theme).replace("__AVAIL__", ",".join(available_langs()))
-                                .replace("__PLAT__", "lan" if self.lan else PLATFORM).replace("<!--PWA-->", head),
+                                .replace("__PLAT__", "guest" if self.guest else PLATFORM),
                                 "text/html; charset=utf-8")
             if u.path == "/icon.png":
                 with open(TL.res_path(os.path.join("assets", "provenio.png")), "rb") as f:
@@ -1291,30 +1285,38 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.host_ok() or code not in LANG_CODES:
                     return self.out(404, {"error": "not found"})
                 return self.out(200, lang_pack(code), "application/json; charset=utf-8", [("Cache-Control", "max-age=3600")])
-            if u.path in ("/api/auth/status", "/api/auth/register", "/api/auth/login", "/api/legal", "/api/auth/review",
+            if u.path in ("/api/auth/status", "/api/auth/register", "/api/auth/login", "/api/legal", "/api/auth/join",
                           "/api/prefs"):
                 if not self.page_token_ok(q):
                     return self.out(403, {"error": "forbidden"})
                 body = self.read_body(method)
                 if u.path == "/api/prefs":
+                    if self.guest:
+                        return self.out(403, {"error": "Недоступно гостю"})
                     return self.out(200, save_prefs(body))
                 if u.path == "/api/legal" and not body:
                     body = {"doc": (q.get("doc") or [""])[0]}
                 try:
-                    return self.out(200, auth_api(u.path[5:], body, self.authorized(q), lan=self.lan))
+                    return self.out(200, auth_api(u.path[5:], body, self.authorized(q), guest=self.guest))
                 except (KeyError, ValueError) as e:
                     return self.out(400, {"error": str(e).strip("'")})
             if not self.authorized(q):
                 return self.out(401 if self.page_token_ok(q) else 403,
                                 {"error": "Войдите в аккаунт" if self.page_token_ok(q) else "forbidden"})
+            sess = SESSIONS.get(self.token(q)) or {}
+            if u.path.startswith("/api/auth/") and sess.get("guest"):
+                if u.path == "/api/auth/logout":
+                    S.audit("collab_leave", sess.get("user", ""))
+                    SESSIONS.pop(self.token(q), None)
+                    CB.PRES.pop(self.token(q), None)
+                    return self.out(200, {})
+                return self.out(403, {"error": "Недоступно гостю"})
             if u.path.startswith("/api/auth/"):
-                if (SESSIONS.get(self.token(q)) or {}).get("role") == "reviewer" and u.path != "/api/auth/logout":
-                    return self.out(403, {"error": "Режим проверяющего"})
                 try:
                     return self.out(200, account_api(u.path[5:], self.read_body(method), self.token(q)))
                 except (KeyError, ValueError) as e:
                     return self.out(400, {"error": str(e).strip("'")})
-            if u.path == "/api/tool":   # совместимость с 1.x: синхронный вызов
+            if u.path == "/api/tool" and not sess.get("guest"):   # совместимость с 1.x: синхронный вызов
                 body = self.read_body(method)
                 try:
                     return self.out(200, {"ok": True, "data": TL.run_tool(str(body.get("name")), body)})
@@ -1322,14 +1324,38 @@ class Handler(BaseHTTPRequestHandler):
                     return self.out(200, {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"})
             if u.path.startswith("/api/"):
                 body = self.read_body(method)
-                sess = SESSIONS.get(self.token(q)) or {}
-                if sess.get("role") == "reviewer" and not reviewer_ok(u.path[5:], body):
-                    return self.out(403, {"error": "Режим проверяющего: можно смотреть кейс и подтверждать выводы"})
-                TOKEN_CTX[threading.get_ident()] = self.token(q)
+                p, tok, cid = u.path[5:], self.token(q), None
+                if sess.get("guest"):
+                    try:
+                        cid = CB.check(S, p, q, body, sess, JOBS)
+                    except CB.Denied as e:
+                        return self.out(403, {"error": str(e)})
+                    except (TypeError, ValueError):
+                        return self.out(403, {"error": "Недоступно гостю"})
+                TOKEN_CTX[threading.get_ident()] = tok
                 try:
-                    return self.out(200, api(u.path[5:], q, body))
+                    res = api(p, q, body)
                 except (KeyError, ValueError) as e:
                     return self.out(400, {"error": str(e).strip("'")})
+                if sess.get("guest"):
+                    if p == "cases":
+                        res = [c for c in res if c["id"] == sess["case"]]
+                    elif p == "info":
+                        res = {k: v for k, v in res.items() if k not in ("data_dir", "browser")}
+                if body:
+                    try:
+                        CB.record(tok, sess.get("user") or current_user(), cid or CB.case_hint(S, p, q, body), p, bool(sess.get("guest")))
+                    except Exception:
+                        pass
+                return self.out(200, res)
+            if sess.get("guest") and (u.path.startswith("/download/") or u.path == "/report"):
+                kind = u.path[10:] if u.path.startswith("/download/") else "report"
+                ref = (q.get("case") or q.get("id") or ["0"])[0]
+                if kind == "package" or (kind not in ("caseimg", "blob") and str(ref) != str(sess["case"])):
+                    return self.out(403, {"error": "Недоступно гостю"})
+            if sess.get("guest") and u.path.startswith("/snapshot/"):
+                if CB.case_of_file(S, os.path.basename(urllib.parse.unquote(u.path[10:]))) != sess["case"]:
+                    return self.out(403, {"error": "Недоступно гостю"})
             if u.path.startswith("/download/"):
                 data, ctype, fname = download(u.path[10:], (q.get("case") or q.get("id") or ["0"])[0])
                 disp = "attachment" if not ctype.startswith("text/html") else "inline"
@@ -1378,40 +1404,36 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_any("POST")
 
 
-class LanHandler(Handler):
-    """Тот же интерфейс для телефона в домашней сети: только локальные адреса, только с ключом из QR-кода."""
-    lan = True
+class CollabHandler(Handler):
+    """Гости по приглашению: локальная сеть, Tailscale/VPN или туннель Cloudflare. Только приглашённый кейс."""
+    guest = True
 
     def host_ok(self):
-        if not LAN["srv"] or not LANM.is_local_client(self.client_address[0]):
+        if not COLLAB["srv"] or not CB.client_allowed(self.client_address[0], CB.tunnel_on()):
             return False
-        return self.headers.get("Host", "") == f"{LAN['ip']}:{LAN['port']}"   # защита от DNS rebinding
+        h = self.headers.get("Host", "")
+        if CB.tunnel_on() and h == CB.TUN["host"]:
+            return True
+        if self.client_address[0].startswith("127.") or self.client_address[0] == "::1":
+            return False                                  # с этого компьютера — только через туннель
+        return h in {f"{x['ip']}:{COLLAB['port']}" for x in CB.local_addresses()}   # защита от DNS rebinding
 
-    def key_ok(self, q):
-        d = lan_cfg()
-        rv = (q.get("rv") or [""])[0]
-        return secrets.compare_digest((q.get("k") or [""])[0], d["key"]) or \
-            bool(d.get("review_key") and rv and secrets.compare_digest(rv, d["review_key"]))
+    def page_token_ok(self, q):
+        return self.host_ok() and (bool(CB.invite_by_token(self.token(q))) or self.authorized(q))
 
     def handle_any(self, method):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         if not self.host_ok():
             return self.out(403, "forbidden", "text/plain")
-        if u.path in ("/", "/manifest.webmanifest") and not self.key_ok(q):
-            return self.out(403, LAN_DENIED, "text/html; charset=utf-8")
-        if u.path == "/manifest.webmanifest":
-            k = (q.get("k") or [""])[0]
-            return self.out(200, json.dumps({"name": "Provenio", "short_name": "Provenio", "display": "standalone",
-                                             "start_url": f"/?k={k}", "background_color": "#0a0a0a", "theme_color": "#0a0a0a",
-                                             "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png"}]}),
-                            "application/manifest+json")
+        if u.path == "/" and not CB.invite_by_token((q.get("inv") or [""])[0]):
+            return self.out(403, COLLAB_DENIED, "text/html; charset=utf-8")
         return super().handle_any(method)
 
 
-LAN_DENIED = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+COLLAB_DENIED = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Provenio</title><body style="margin:0;background:#0a0a0a;color:#f2f2f2;font:15px "Segoe UI",system-ui;display:grid;place-items:center;min-height:100vh;text-align:center;padding:24px">
-<div><h2>Откройте по QR-коду</h2><p style="color:#a3a3a3">В Provenio на компьютере нажмите «Открыть на телефоне»<br>и отсканируйте QR-код камерой.</p></div></body>"""
+<div><h2>Приглашение недействительно</h2><p style="color:#a3a3a3">Ссылка устарела или её отозвали.<br>Попросите у владельца кейса новое приглашение.</p></div></body>"""
 
 # ----------------------------------------------------------------- запуск
 def _message_box(text, title="Provenio", flags=0x40):
@@ -1486,7 +1508,7 @@ def main():
     if not _single_instance():
         _message_box("Provenio уже запущен — переключитесь на открытое окно.")
         return
-    srv = LANM.ExclusiveServer(("127.0.0.1", 0), Handler)
+    srv = CB.ExclusiveServer(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     threading.Thread(target=monitor_loop, daemon=True).start()
@@ -1906,8 +1928,21 @@ body.gentle .nogentle img,body.gentle .auth img{filter:none}
 .pup{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}
 .ownv{display:block;width:100%;height:auto;margin:6px 0 10px}.ownv .ow-l{stroke:var(--line2)}.ownv .ow-n{fill:var(--tx);font-size:12px;font-weight:600}
 .ownv .ow-r{fill:var(--mu);font-size:10px}.ownv .ow-c{fill:var(--bg2);stroke:var(--tx)}.ownv .ow-cn{fill:var(--tx);font-size:12px;font-weight:600}
-.rvw{margin-top:6px}.rvbanner{position:sticky;top:0;z-index:80;background:var(--warn);color:#111;font-size:12.5px;font-weight:600;padding:6px 14px;text-align:center}
-body.reviewer #p-tools,body.reviewer .tab[data-t="tools"],body.reviewer #ssave{display:none}
+.rvw{margin-top:6px}.rvbanner{position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:80;background:var(--warn);color:#111;font-size:12px;font-weight:600;padding:3px 14px;border-radius:0 0 8px 8px;text-align:center;max-width:90vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+body.reviewer #p-tools,body.reviewer .tab[data-t="tools"],body.reviewer #ssave,body.reviewer .capture{display:none}
+body.guest .hostonly{display:none!important}
+.peers{display:inline-flex;gap:0}.peer{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font:600 12px var(--font);
+ background:var(--pc);color:#111;border:2px solid var(--bg);margin-left:-6px;cursor:default}.peer:first-child{margin-left:0}
+.pdot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--pc);margin-right:6px;vertical-align:middle;box-shadow:0 0 0 2px var(--bg)}
+#discb .cnt:not(:empty){margin-left:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--ac);color:var(--ac-tx);font-size:11px;display:inline-grid;place-items:center}
+.cinv{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;margin-top:8px}
+.clink{display:grid;grid-template-columns:150px 1fr auto;gap:8px;align-items:center;margin-top:6px}.clink code{word-break:break-all;font-size:12px}
+.dlist{margin-top:10px;display:flex;flex-direction:column;gap:8px;max-height:46vh;overflow:auto}
+.dcm{border:1px solid var(--line);border-radius:var(--r);padding:9px 11px}.dcm.res{opacity:.55}.dtx{white-space:pre-wrap;margin-top:4px}
+.drp{margin:8px 0 0 14px;padding-left:10px;border-left:2px solid var(--line2)}.ghost.sm{height:24px;padding:0 8px;font-size:12px}
+.dtask{margin-top:10px;width:100%}.dtask select{width:auto;padding:3px 6px}.dtask tr.done .dtt{text-decoration:line-through;color:var(--mu)}.dtask tr.od .dtt{color:var(--bad)}
+.badge.bad{color:var(--bad);border-color:var(--bad)}
+@media (max-width:760px){.clink{grid-template-columns:1fr}}
 .palm{max-width:640px}.pall{max-height:52vh;overflow:auto;margin-top:8px}.pali{display:flex;justify-content:space-between;gap:12px;padding:8px 10px;cursor:pointer;border-left:2px solid transparent}
 .pali small{color:var(--mu);white-space:nowrap}.pali.on,.pali:hover{background:var(--bg2);border-left-color:var(--tx)}
 .tlsw{display:flex;gap:6px;margin:0 0 12px -24px}.tlsw .on{border-color:var(--tx);color:var(--tx)}
@@ -2168,7 +2203,7 @@ html[dir=rtl] .modal,html[dir=rtl] .card{text-align:start}
   <button class="casesw" id="casesw" aria-haspopup="true" aria-expanded="false"><span class="t"><b id="cname">Кейсы</b><small id="csub">выберите кейс</small></span><svg class="i" data-i="updown"></svg></button>
   <div class="casepop" id="casepop" hidden>
    <div class="cases" id="cases"></div>
-   <div class="newc"><input id="ncase" placeholder="Новый кейс" aria-label="Название нового кейса"><button class="btn" id="addc" aria-label="Создать кейс"><svg class="i" data-i="plus"></svg></button></div>
+   <div class="newc hostonly"><input id="ncase" placeholder="Новый кейс" aria-label="Название нового кейса"><button class="btn" id="addc" aria-label="Создать кейс"><svg class="i" data-i="plus"></svg></button></div>
   </div>
  </div>
  <div class="navwrap" id="nav">
@@ -2186,26 +2221,28 @@ html[dir=rtl] .modal,html[dir=rtl] .card{text-align:start}
    <button class="tab" data-t="radar"><svg class="i" data-i="target"></svg>IP-радар</button>
    <button class="tab" data-t="leaks"><svg class="i" data-i="drop"></svg>Утечки</button>
    <button class="tab" data-t="globe"><svg class="i" data-i="globe"></svg>Глобус</button>
-   <button class="tab" data-t="ct"><svg class="i" data-i="pulse"></svg>CT-поток</button>
-   <button class="tab" data-t="labs"><svg class="i" data-i="flask"></svg>XSS-лаборатория</button>
+   <button class="tab hostonly" data-t="ct"><svg class="i" data-i="pulse"></svg>CT-поток</button>
+   <button class="tab hostonly" data-t="labs"><svg class="i" data-i="flask"></svg>XSS-лаборатория</button>
   </nav>
   <nav class="side-foot">
    <a class="ghost upd" id="updb" target="_blank" rel="noopener" hidden></a>
-   <button class="ghost" id="inter"><svg class="i" data-i="cross"></svg>Пересечения кейсов</button>
-   <button class="ghost" id="brandb"><svg class="i" data-i="shield"></svg>Мониторинг бренда</button>
-   <button class="ghost" id="phoneb"><svg class="i" data-i="phone"></svg>Открыть на телефоне</button>
-   <button class="ghost" id="set"><svg class="i" data-i="sliders"></svg>Настройки</button>
+   <button class="ghost hostonly" id="inter"><svg class="i" data-i="cross"></svg>Пересечения кейсов</button>
+   <button class="ghost hostonly" id="brandb"><svg class="i" data-i="shield"></svg>Мониторинг бренда</button>
+   <button class="ghost hostonly" id="collabb"><svg class="i" data-i="users"></svg>Совместная работа</button>
+   <button class="ghost hostonly" id="set"><svg class="i" data-i="sliders"></svg>Настройки</button>
   </nav>
  </div>
  <div class="user" id="userbox"><div class="av" id="uav">?</div><div class="grow"><b id="uname">—</b><small>локальный аккаунт</small></div>
   <button class="ghost" id="logout" title="Выйти из аккаунта" aria-label="Выйти из аккаунта"><svg class="i" data-i="out"></svg></button></div>
- <div class="sidelinks"><button id="ddir">Папка данных</button><button id="docsb">Документы</button><span class="ver">__VER__</span></div>
+ <div class="sidelinks"><button id="ddir" class="hostonly">Папка данных</button><button id="docsb">Документы</button><span class="ver">__VER__</span></div>
  <button class="b q iconb mtop" id="mmore" aria-label="Меню"><svg class="i" data-i="more"></svg></button>
 </aside>
 <main>
  <header>
   <div class="crumb">Кейсы / <b id="crumbc">—</b></div>
   <div class="grow"></div>
+  <span class="peers" id="peers"></span>
+  <button class="ghost" id="discb" title="Комментарии и задачи кейса"><svg class="i" data-i="msg"></svg>Обсуждение<span class="cnt" id="discn"></span></button>
   <button class="ghost netb" id="netb" title="Через какую сеть Provenio ходит на сайты">Сеть</button>
   <span class="pill" id="pill"></span>
   <button class="ghost" id="cmp">Сравнить</button>
@@ -2353,6 +2390,8 @@ const IC={file:'<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h1
  pulse:'<path d="M3 12h4l2.5-6.5 5 13L17 12h4"/>',
  flask:'<path d="M9 3.5h6M10 3.5v6L5.2 17.8A2 2 0 0 0 7 20.5h10a2 2 0 0 0 1.8-2.7L14 9.5v-6M7.6 15h8.8"/>',
  phone:'<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18h2"/>',
+ users:'<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5a3 3 0 0 1 0 6M18 14.5c1.8.7 3 2.8 3 5.5"/>',
+ msg:'<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
  sliders:'<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
  out:'<path d="M14 4h4.5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H14M10 8l-4 4 4 4M6 12h10"/>',
  down:'<path d="M7 10l5 5 5-5"/>',updown:'<path d="M8 9l4-4 4 4M8 15l4 4 4-4"/>',plus:'<path d="M12 5v14M5 12h14"/>',
@@ -2389,8 +2428,8 @@ $$(".tab").forEach(b=>b.onclick=()=>setTab(b.dataset.t));
 const MORE=[["chain","Цепочка расследования"],["time","Хронология"],["audit","Журнал аудита"],["radar","IP-радар"],["leaks","Утечки"],["globe","Глобус"],["ct","CT-поток"],["labs","XSS-лаборатория"]];
 function moreMenu(x,y){showMenu(x,y,[["Разделы",null],...MORE.map(([t,l])=>[l,()=>setTab(t)]),["Кейс",null],
  ["Сравнить снимки",openCompare],["Проверить целостность",()=>$("#ver").click()],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Сценарии",openPlaybooks],["Гипотезы",openAch],["Якоря в блокчейне",openAnchors],
- ["ИИ-сводка",openAi],["Экспорт",()=>$("#rep").click()],["Ещё",null],["Пересечения кейсов",openIntersections],["Мониторинг бренда",openBrand],
- ...(LANMODE?[]:[["Открыть на телефоне",openPhone]]),["Настройки",openSettings],["Документы",openDocs],["Выйти",logout]])}
+ ["ИИ-сводка",openAi],["Экспорт",()=>$("#rep").click()],["Обсуждение и задачи",()=>openDiscuss()],["Ещё",null],
+ ...(GUEST?[]:[["Пересечения кейсов",openIntersections],["Мониторинг бренда",openBrand],["Совместная работа",openCollab],["Настройки",openSettings]]),["Документы",openDocs],["Выйти",logout]])}
 $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPropagation();
  if(b.dataset.t==="more"){const r=b.getBoundingClientRect();moreMenu(r.right-260,r.top-12)}else setTab(b.dataset.t)};
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
@@ -2474,6 +2513,7 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
   ${(s.att||[]).map(a=>`<a class="ghost" target="_blank" title="SHA-256 ${esc(a.sha256)}" href="/snapshot/${encodeURIComponent(a.file)}?t=${T}">${ATL[a.kind]||a.kind}</a>`).join("")}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="screenshot")?`<button class="ghost cap" data-id="${s.id}">Снять экран</button>`:""}
   ${!tool?`<button class="ghost w5b" data-id="${s.id}" title="Кто, что, где, когда, зачем — статус проверки">Карточка 5W</button>`:""}
+  <button class="ghost dsc" data-id="${s.id}" title="Комментарии к этому источнику">Обсудить</button>
   ${shot?`<button class="ghost rdx" data-id="${s.id}" title="Закрасить лица, номера и имена — оригинал сохранится">Скрыть фрагменты</button>`:""}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="video")?`<button class="ghost vid" data-id="${s.id}" title="Скачать видео со страницы и сохранить как доказательство">Сохранить видео</button>`:""}
   ${!tool?`<button class="ghost xarc" data-id="${s.id}" title="Internet Archive и archive.today">Внешние архивы</button>`:""}
@@ -2499,6 +2539,7 @@ $("#p-src").onclick=async e=>{
   toast(f.state==="done"&&f.result.added?"Скриншот сохранён как доказательство":"Не удалось снять экран: "+(f.error||"браузер не ответил"),f.state==="done"&&f.result.added?"ok":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("exp")){openExpand(+b.dataset.id);return}
  if(b.classList.contains("w5b")){open5W(+b.dataset.id);return}
+ if(b.classList.contains("dsc")){const x=st.sources.find(z=>z.id===+b.dataset.id);openDiscuss({kind:"source",id:"s"+b.dataset.id,label:x?srcTitle(x):"#"+b.dataset.id});return}
  if(b.classList.contains("rdx")){const s=st.sources.find(x=>x.id===+b.dataset.id),sh=(s.att||[]).find(a=>a.kind==="screenshot");if(sh)openRedact(s.id,sh.file,sh.sha256);return}
  if(b.classList.contains("vid")){b.classList.add("loading");try{const r=await api("save_video",{id:b.dataset.id});const f=await waitJob(r.id);
   const ok_=f.state==="done"&&f.result["Сохранено"].length;modal(ok_?"Видео сохранено":"Видео не сохранено",fmtAny(f.result||{"Ошибка":f.error}))}catch(x){toast(x.message,"bad")}refresh();return}
@@ -2599,7 +2640,8 @@ function drawGraph(){if(!W)return;const v=G.view,hv=G.hover||G.sel,N=G.nodes;
  for(const n of[G.sel,G.hover])if(n){cx.beginPath();cx.arc(n.x,n.y,rad(n)+4/v.k,0,6.2832);cx.stroke()}
  const fs=11.5/v.k,all=v.k>=1.35,big=v.k>=.7;cx.font=`${fs}px Segoe UI,sans-serif`;cx.textAlign="center";
  for(const n of N){const show=near.has(n)||all||(big&&n.deg>=4)||(n.t==="src"&&N.length<120);if(!show)continue;
-  cx.fillStyle=near.has(n)&&hv?GC.labh:GC.lab;cx.fillText(n.l.length>36?n.l.slice(0,35)+"…":n.l,n.x,n.y+rad(n)+fs*1.2)}}
+  cx.fillStyle=near.has(n)&&hv?GC.labh:GC.lab;cx.fillText(n.l.length>36?n.l.slice(0,35)+"…":n.l,n.x,n.y+rad(n)+fs*1.2)}
+ if(PEERS.length)drawPeers(v)}
 const toWorld=(sx,sy)=>[(sx-G.view.x)/G.view.k,(sy-G.view.y)/G.view.k];
 function nearest(x,y){let b=null,bd=1e9;const pad=(matchMedia("(pointer:coarse)").matches?20:8)/G.view.k;
  for(const n of G.nodes){const lim=rad(n)+pad,dx=n.x-x,dy=n.y-y;if(Math.abs(dx)>lim||Math.abs(dy)>lim)continue;const d=Math.hypot(dx,dy);if(d<lim&&d<bd){b=n;bd=d}}return b}
@@ -2662,7 +2704,7 @@ function graphSide(){const el=$("#gside");if(!el)return;const n=G.sel;el.hidden=
    <b class="gst">${esc(srcTitle(s))}</b><div class="u2">${esc(s.url)}</div>
    <div class="gmeta">#${s.id} · ${esc(s.fetched)} · надёжность ${s.reliability}/5</div>
    <div class="gacts"><button class="btn" data-gc="opensrc">Открыть источник</button><button class="ghost" data-gc="focus">${G.focus===n.id?"Выйти из фокуса":"Фокус"}</button>
-   <button class="ghost" data-gc="chain">В цепочку</button><button class="ghost" data-gc="hide">Скрыть</button></div>${list(nb,"Найдено в источнике")}`}
+   <button class="ghost" data-gc="chain">В цепочку</button><button class="ghost" data-gc="discuss">Обсудить</button><button class="ghost" data-gc="hide">Скрыть</button></div>${list(nb,"Найдено в источнике")}`}
  else{const e=n.ref,srcs=nb.filter(x=>x.t==="src"),rel=new Set();
   for(const s of srcs)for(const x of neigh(s))if(x!==n&&x.t!=="src")rel.add(x);
   el.innerHTML=`<div class="gsh"><span class="kind">${esc(TL[e.type]||e.type)}</span><button class="x" data-gc="close" aria-label="Закрыть"></button></div>
@@ -2670,7 +2712,7 @@ function graphSide(){const el=$("#gside");if(!el)return;const n=G.sel;el.hidden=
    <div class="gmeta">достоверность ${e.conf}% · источников ${e.src.length}${(e.other||[]).length?` · ещё в кейсах: ${esc(e.other.join(", "))}`:""}</div>
    <div class="gacts"><button class="btn" data-gc="tools">Инструменты</button><button class="ghost" data-gc="dossier">Досье</button>
    <button class="ghost" data-gc="focus">${G.focus===n.id?"Выйти из фокуса":"Фокус"}</button><button class="ghost" data-gc="chain">В цепочку</button>
-   <button class="ghost" data-gc="copy">Копировать</button><button class="ghost" data-gc="hide">Скрыть</button></div>
+   <button class="ghost" data-gc="copy">Копировать</button><button class="ghost" data-gc="discuss">Обсудить</button><button class="ghost" data-gc="hide">Скрыть</button></div>
    ${list(srcs,"Где найдено")}${list([...rel],"Связано через общие источники")}`}
  icons(el)}
 $("#gside").onclick=e=>{const it=e.target.closest("[data-gn]");if(it){const n=G.nodes.find(x=>x.id===it.dataset.gn);if(n)graphSelect(n,true);return}
@@ -2680,6 +2722,7 @@ $("#gside").onclick=e=>{const it=e.target.closest("[data-gn]");if(it){const n=G.
  else if(a==="dossier")openDossier(n.ref.id);
  else if(a==="focus")graphFocus(n.id);
  else if(a==="copy"){navigator.clipboard&&navigator.clipboard.writeText(n.ref.value||n.ref.url);toast("Скопировано","ok")}
+ else if(a==="discuss")openDiscuss({kind:n.t==="src"?"source":"entity",id:n.id,label:n.l})
  else if(a==="hide"){G.hidden.add(n.id);G.sel=null;buildGraph()}
  else if(a==="opensrc"){SEL=n.ref.id;setTab("src")}
  else if(a==="chain")chainFrom(n.t==="src"?{kind:"source",ref:n.ref.id,title:srcTitle(n.ref)}:{kind:"entity",ref:n.ref.id,title:`${TL[n.ref.type]||n.ref.type}: ${n.ref.value}`})};
@@ -4021,7 +4064,7 @@ function openDocs(){const b=modal("Документы",`<div class="docs">${Obje
  b.onclick=e=>{const d=e.target.closest("[data-doc]");if(d)openDoc(d.dataset.doc)}}
 const eye=id=>`<div class="pw"><input id="${id}" type="password" autocomplete="${id==="ap"?"current-password":"new-password"}"><button type="button" data-eye="${id}" title="Показать пароль">Показать</button></div>`;
 function pwScore(p){let s=0;if(p.length>=8)s++;if(p.length>=12)s++;if(/[a-zа-я]/.test(p)&&/[A-ZА-Я]/.test(p))s++;if(/\d/.test(p))s++;if(/[^\w\s]/.test(p))s++;return Math.min(4,s)}
-async function showAuth(){const RV=new URLSearchParams(location.search).get("rv");if(RV&&PLAT==="lan")return reviewerJoin(RV);
+async function showAuth(){if(GUEST)return guestJoin();
  STARTED&&closeModal();const a=$("#auth");a.hidden=false;let st;
  $("#alangw").innerHTML=langSelect("alang","alang");$("#alang").onchange=async e=>{await setLang(e.target.value);savePrefs({lang:e.target.value})};
  try{st=await aget("auth/status")}catch(x){$("#abox").innerHTML=`<div class="aerr">${esc(x.message)}</div>`;return}
@@ -4071,12 +4114,14 @@ function termsUpdate(){const b=modal("Обновлены условия",`<div c
  b.closest(".modal-bg").onclick=null;
  b.onclick=async e=>{const d=e.target.closest("[data-doc]");if(d)return openDoc(d.dataset.doc);
   if(e.target.id==="tacc"){await api("auth/accept_terms",{});closeModal()}if(e.target.id==="tdec")logout()}}
-function reviewerJoin(rv){const a=$("#auth");a.hidden=false;const box=$("#abox");
- box.innerHTML=`<h2><small>Provenio __VER__</small>Проверка кейса</h2><div class="sub">Вас пригласили проверить выводы расследования. Вы сможете смотреть источники, граф, цепочку и подтверждать или оспаривать выводы — менять кейс нельзя.</div>
-  <label class="f">Ваше имя<input id="rvn" maxlength="60" autocomplete="name"></label><button class="btn" id="rvgo" style="width:100%;margin-top:10px">Войти как проверяющий</button><div class="aerr" id="rverr"></div>`;
- const go=async()=>{try{const r=await aget("auth/review",{rv,name:$("#rvn").value});enter(r);document.body.classList.add("reviewer");
-   const bn=document.createElement("div");bn.className="rvbanner";bn.textContent="Режим проверяющего: только просмотр и подтверждение выводов · "+r.user.username;document.body.prepend(bn)}catch(x){$("#rverr").textContent=x.message}};
- $("#rvgo").onclick=go;$("#rvn").onkeydown=e=>{if(e.key==="Enter")go()};setTimeout(()=>$("#rvn").focus(),50)}
+function guestJoin(){const a=$("#auth");a.hidden=false;const box=$("#abox");
+ box.innerHTML=`<h2><small>Provenio __VER__</small>Приглашение в кейс</h2><div class="sub">Вас пригласили поработать над расследованием вместе. Данные остаются на компьютере владельца кейса; ваши действия видны участникам и попадают в журнал аудита.</div>
+  <label class="f">Ваше имя<input id="gn" maxlength="60" autocomplete="name"></label><button class="btn" id="ggo" style="width:100%;margin-top:10px">Войти в кейс</button><div class="aerr" id="gerr"></div>`;
+ const go=async()=>{try{const r=await aget("auth/join",{inv:PAGE_T,name:$("#gn").value});enter(r);document.body.classList.add("guest");
+   if(r.user.role==="reviewer")document.body.classList.add("reviewer");$("#userbox small").textContent="гость · "+ROLEL[r.user.role].toLowerCase();
+   const bn=document.createElement("div");bn.className="rvbanner";bn.textContent=`Вы в кейсе «${r.user.case_name}» как ${ROLEL[r.user.role].toLowerCase()} · ${r.user.username}`;document.body.prepend(bn)}
+  catch(x){$("#gerr").textContent=x.message}};
+ $("#ggo").onclick=go;$("#gn").onkeydown=e=>{if(e.key==="Enter")go()};setTimeout(()=>$("#gn").focus(),50)}
 async function logout(){try{await api("auth/logout",{})}catch(x){}T=PAGE_T;ME=null;cases=[];cur=null;st=null;closeModal();showAuth()}
 $("#logout").onclick=logout;$("#docsb").onclick=openDocs;
 function accountSection(){return `<div class="sec" style="margin-top:14px"><b>Аккаунт</b>
@@ -4110,7 +4155,7 @@ function bindAccount(b){b.querySelector("#sout").onclick=logout;b.querySelector(
 const LVC={1:"#7bd88f",2:"#b5b5b5",3:"#d9d9d9",4:"#e6c15a",5:"#ff6b6b"};
 let LAB=null,labLvl=0,labCur=null,labNav="";
 const dots=l=>`<span class="dots" style="--dc:${LVC[l]}">${[1,2,3,4,5].map(i=>`<i class="${i<=l?"on":""}"></i>`).join("")}</span>`;
-async function labsOpen(){if(PLAT==="lan"){$("#p-labs").innerHTML='<div class="empty"><b>XSS-лаборатория — только на компьютере</b>Лабы работают на отдельном защищённом сервере, доступном лишь с этого компьютера.</div>';return}try{LAB=await api("labs")}catch(x){$("#p-labs").innerHTML=`<div class="empty"><b>Лаборатория недоступна</b>${esc(x.message)}</div>`;return}
+async function labsOpen(){if(GUEST){$("#p-labs").innerHTML='<div class="empty"><b>XSS-лаборатория — только на компьютере</b>Лабы работают на отдельном защищённом сервере, доступном лишь с этого компьютера.</div>';return}try{LAB=await api("labs")}catch(x){$("#p-labs").innerHTML=`<div class="empty"><b>Лаборатория недоступна</b>${esc(x.message)}</div>`;return}
  labCur?labOpen(labCur.id):labsGrid()}
 function labsGrid(){labCur=null;const L=LAB.labs,sol=LAB.progress.solved,n=Object.keys(sol).length,pc=Math.round(n/L.length*100);
  $("#p-labs").innerHTML=`<div class="lhero"><div class="lring" style="--p:${pc}"><b>${n}/${L.length}</b></div>
@@ -4446,46 +4491,114 @@ async function geoPuzzlePanel(){if(!GPF)try{GPF=await api("geopuzzle_features")}
    if(d.items.length){const c=d.items[0];GV.fly={lon:c.lon,lat:c.lat};GV.auto=false;$("#gauto").checked=false;GV.zoom=Math.max(GV.zoom,25)}}
   catch(x){$("#gp-msg").textContent=""+x.message}finally{b.classList.remove("loading")}}}
 
-/* =================== 2.6: ОТКРЫТЬ НА ТЕЛЕФОНЕ =================== */
-const LANMODE=PLAT==="lan";
+const GUEST=PLAT==="guest";
 
 /* ---------- замер плавности (локально, в журнал Provenio) ---------- */
 let PERFON=false;
-function perfWatch(label,ms){if(PERFON||LANMODE)return;PERFON=true;const t0=performance.now(),lt=[];let last=t0,worst=0,frames=0,slow=0,obs=null;
+function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=performance.now(),lt=[];let last=t0,worst=0,frames=0,slow=0,obs=null;
  try{obs=new PerformanceObserver(l=>l.getEntries().forEach(e=>lt.push(Math.round(e.duration))));obs.observe({entryTypes:["longtask"]})}catch(x){}
  (function f(t){frames++;const d=t-last;if(d>50)slow++;worst=Math.max(worst,d);last=t;if(t-t0<ms){requestAnimationFrame(f);return}
   obs&&obs.disconnect();PERFON=false;let gl={};try{gl=Object.fromEntries(Object.entries(GV.L).map(([k,v])=>[k,v.on?(v.items||[]).length:"off"]))}catch(x){}
   api("perf",{label,fps:Math.round(frames/(ms/1000)),worst_ms:Math.round(worst),slow_frames:slow,longtasks:lt.slice(0,15),tab,modal:modalOpen(),
    focus:document.hasFocus(),sources:st?st.sources.length:0,entities:st?st.entities.length:0,graph_nodes:G.nodes.length,globe:gl,
    screen:`${innerWidth}x${innerHeight}@${devicePixelRatio}`,ct:!!(window.CTT)}).catch(()=>{})})(t0)}
-async function openPhone(){let s;try{s=await api("lan")}catch(x){return toast(x.message,"bad")}setTimeout(()=>perfWatch("окно телефона",8000),50);
- const b=modal("Provenio на телефоне",`<div class="row" style="gap:18px;align-items:flex-start;flex-wrap:wrap">
-  <div style="flex:1;min-width:260px"><div class="hint" style="font-size:12.5px;line-height:1.6">Телефон открывает этот же Provenio через вашу домашнюю сеть: кейсы, инструменты, глобус —
-   всё считается и хранится на компьютере, телефон — экран. Ничего ставить и подписывать не нужно.</div>
-   <ol class="pmsg" style="margin:10px 0 0 18px;line-height:1.7;font-size:12.5px"><li>Телефон и компьютер — в одной сети Wi-Fi.</li><li>Включите доступ и отсканируйте QR-код камерой.</li>
-   <li>Войдите своим паролем Provenio.</li><li>На телефоне: «Поделиться» → «На экран „Домой“» — появится иконка, откроется как приложение.</li></ol>
-   <div class="row" style="gap:8px;margin-top:12px"><button class="btn" id="lanon">${s.on?"Выключить доступ":"Включить доступ"}</button>
-    ${s.on?`<button class="ghost" id="lanrot" title="Старые QR-коды и иконки на телефонах перестанут работать">Сменить ключ</button>`:""}</div>
-   <label class="cons" style="margin-top:10px"><input type="checkbox" id="lanauto" ${s.autostart?"checked":""}> <span>Включать при запуске Provenio (чтобы иконка на телефоне работала сразу)</span></label>
-   <div class="sec" style="margin-top:14px"><b>Проверяющий («четыре глаза»)</b><div class="hint">Коллега в той же сети откроет кейсы только для чтения и подтвердит или оспорит выводы. Пароль ему не нужен — только ссылка.</div>
-    ${s.on?(s.review_url?`<div class="row" style="gap:12px;align-items:flex-start;margin-top:8px"><div style="background:#fff;padding:6px;display:inline-block">${s.review_qr}</div><div><code style="word-break:break-all">${esc(s.review_url)}</code><div class="pmsg">Проверяющих сейчас: ${s.reviewers}</div><button class="ghost" id="rvoff" style="margin-top:6px">Отозвать ссылку</button></div></div>`
-     :`<button class="ghost" id="rvon" style="margin-top:8px">Создать ссылку для проверяющего</button>`):'<div class="pmsg">Сначала включите доступ.</div>'}</div>
-   <div class="toolnote" style="margin-top:12px">Доступ только из локальной сети и только с ключом из QR-кода, затем — пароль аккаунта. Выключение сразу закрывает доступ и выходит из аккаунта на телефонах.
-   Соединение в домашней сети не шифруется — не включайте доступ в общественном Wi-Fi.
-   При первом включении Windows спросит разрешение для Provenio — разрешите <b>частные сети</b>. XSS-лаборатория работает только на компьютере.</div></div>
-  <div style="text-align:center">${s.on?`<div style="background:#fff;border-radius:18px;padding:10px;display:inline-block;">${s.qr}</div>
-   <div class="pmsg" style="margin-top:8px;max-width:300px;word-break:break-all"><code>${esc(s.url)}</code></div>
-   <div class="pmsg">Телефонов в аккаунте: ${s.phones}</div>`:`<div class="empty" style="padding:30px 10px"><b>Доступ выключен</b>Включите, чтобы показать QR-код</div>`}</div></div>`);
+/* =================== 3.7: СОВМЕСТНАЯ РАБОТА =================== */
+const ROLEL={editor:"Редактор",reviewer:"Проверяющий",owner:"Владелец"};
+async function openCollab(){let s;try{s=await api("collab_admin",{})}catch(x){return toast(x.message,"bad")}
+ const inv=s.invites.map(i=>`<div class="cinv"><div class="row" style="gap:8px;align-items:baseline"><b>${esc(i.label||"Без имени")}</b><span class="badge">${ROLEL[i.role]}</span>
+   <span class="pmsg">кейс «${esc(i.case_name)}» · ${i.expires?"до "+new Date(i.expires*1000).toLocaleDateString():"бессрочно"}${i.online.length?" · сейчас в кейсе: "+esc(i.online.join(", ")):""}</span>
+   <div class="grow"></div><button class="ghost danger" data-rv="${i.id}">Отозвать</button></div>
+   ${i.links.length?i.links.map(l=>`<div class="clink"><span class="pmsg">${esc(l.label)}</span><code translate="no">${esc(l.url)}</code><button class="ghost" data-cp="${esc(l.url)}">Копировать</button></div>`).join(""):'<div class="pmsg">Включите доступ, чтобы получить ссылку.</div>'}</div>`).join("");
+ const b=modal("Совместная работа",`<div class="hint" style="line-height:1.6">Пригласите коллегу в кейс: он откроет ссылку в браузере и будет работать с вами одновременно —
+   изменения видны сразу, видно, кто что смотрит. Всё хранится и считается на этом компьютере; гость видит только приглашённый кейс.</div>
+  <div class="row" style="gap:8px;margin:12px 0"><button class="btn" id="con">${s.on?"Выключить доступ":"Включить доступ"}</button>
+   ${s.on?(s.tunnel?`<button class="ghost" id="ctoff">Закрыть интернет-туннель</button>`:`<button class="ghost" id="cton" ${s.cloudflared?"":"disabled"}>Открыть доступ через интернет</button>`):""}
+   <span class="pmsg">${s.on?"Порт "+s.port:"Сейчас никто не может подключиться"}</span></div>
+  <div class="sec"><b>Как коллега дотянется до вас</b><div class="hint" style="line-height:1.6">
+   <b>Одна сеть</b> (офис, Wi-Fi) — ссылка работает сразу.<br>
+   <b>Далеко друг от друга</b> — установите оба <a href="https://tailscale.com/download" target="_blank" rel="noopener">Tailscale</a> (бесплатно, шифрует соединение) и войдите в одну сеть: появится ссылка «Tailscale / VPN».<br>
+   <b>Без установки у коллеги</b> — интернет-туннель Cloudflare: нужна программа cloudflared на этом компьютере (<code translate="no">winget install Cloudflare.cloudflared</code>). ${s.cloudflared?"✓ найдена":"не найдена"}.
+   ${s.tunnel?`<br>Туннель открыт: <code translate="no">${esc(s.tunnel)}</code>`:""}</div></div>
+  <div class="sec"><b>Новое приглашение в кейс «${esc(cur?cur.name:"—")}»</b>
+   <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px"><input id="cil" placeholder="Кому (имя или пометка)" style="flex:1;min-width:160px">
+    <select id="cir" style="width:auto"><option value="editor">Редактор — работает с кейсом</option><option value="reviewer">Проверяющий — смотрит и подтверждает выводы</option></select>
+    <select id="cid" style="width:auto"><option value="1">на 1 день</option><option value="7" selected>на 7 дней</option><option value="30">на 30 дней</option><option value="0">бессрочно</option></select>
+    <button class="btn" id="cinew" ${cur?"":"disabled"}>Создать ссылку</button></div></div>
+  <div class="sec"><b>Приглашения</b>${inv||'<div class="pmsg">Пока нет.</div>'}</div>
+  ${s.guests.length?`<div class="sec"><b>Гости сейчас</b>${s.guests.map(g=>`<div class="row" style="gap:8px;margin-top:6px"><span>${esc(g.name)}</span><span class="badge">${ROLEL[g.role]}</span><span class="pmsg">«${esc(g.case)}»</span><div class="grow"></div><button class="ghost" data-kick="${g.sid}">Отключить</button></div>`).join("")}</div>`:""}
+  <div class="sec">${chk("ctools",s.allow_tools,"Редакторы могут запускать инструменты")}<div class="hint">Инструменты гостей работают с этого компьютера: сайты видят ваш IP (или прокси/Tor из настроек), используются ваши ключи API.</div></div>
+  <div class="toolnote" style="margin-top:12px">Ссылки по локальной сети и Tailscale — http: в общей сети без VPN не включайте доступ в общественном Wi-Fi.
+   Туннель Cloudflare шифрует соединение (https), но ссылка публичная — не пересылайте её посторонним, отзывайте ненужные приглашения.
+   При первом включении Windows спросит разрешение для Provenio — разрешите частные сети.</div>`);
  b.onclick=async e=>{const t=e.target;
-  if(t.id==="lanon"){t.classList.add("loading");try{await api("lan",{action:s.on?"stop":"start"});openPhone()}catch(x){toast(x.message,"bad");t.classList.remove("loading")}}
-  if(t.id==="rvon"){await api("lan",{action:"review_on"});openPhone();return}
-  if(t.id==="rvoff"){await api("lan",{action:"review_off"});openPhone();return}
-  if(t.id==="lanrot"){if(!confirm("Сменить ключ? Телефоны выйдут из аккаунта, понадобится отсканировать новый QR-код."))return;await api("lan",{action:"rotate"});openPhone()}};
- b.querySelector("#lanauto").onchange=e=>api("lan",{action:"autostart",value:e.target.checked})}
-$("#phoneb").onclick=openPhone;if(LANMODE)$("#phoneb").hidden=true;
+  try{if(t.id==="con"){t.classList.add("loading");await api("collab_admin",{action:s.on?"stop":"start"});return openCollab()}
+   if(t.id==="cton"){t.classList.add("loading");toast("Открываю туннель (до 40 с)…");await api("collab_admin",{action:"tunnel_on"});return openCollab()}
+   if(t.id==="ctoff"){await api("collab_admin",{action:"tunnel_off"});return openCollab()}
+   if(t.id==="cinew"){await api("collab_admin",{action:"invite",case:cur.id,role:b.querySelector("#cir").value,label:b.querySelector("#cil").value,days:+b.querySelector("#cid").value});return openCollab()}
+   if(t.dataset.rv){if(!confirm("Отозвать приглашение? Гость сразу выйдет из кейса."))return;await api("collab_admin",{action:"revoke",id:t.dataset.rv});return openCollab()}
+   if(t.dataset.kick){await api("collab_admin",{action:"kick",sid:t.dataset.kick});return openCollab()}
+   if(t.dataset.cp){navigator.clipboard&&navigator.clipboard.writeText(t.dataset.cp);toast("Ссылка скопирована","ok")}}
+  catch(x){toast(x.message,"bad");t.classList.remove("loading")}};
+ b.querySelector("#ctools").onchange=e=>api("collab_admin",{action:"allow_tools",value:e.target.checked})}
+$("#collabb").onclick=openCollab;
+
+/* ---------- кто сейчас в кейсе: присутствие и лента изменений ---------- */
+let PEERS=[],CSEQ=0,CINIT=null,CBUSY=false,CREF=0,DISC={};
+function myFocus(){if(tab==="graph"&&G.sel)return{id:G.sel.id,label:G.sel.l};if(tab==="src"&&SEL)return{id:"s"+SEL};return null}
+async function collabBeat(){if(!ME||!cur||CBUSY||document.hidden)return;CBUSY=true;
+ try{const r=await api("collab",{case:cur.id,tab,focus:myFocus(),since:CSEQ});const first=CINIT!==cur.id;CINIT=cur.id;CSEQ=r.seq;PEERS=r.peers.filter(p=>!p.me);DISC=r.discuss||{};
+  renderPeers();const ev=first?[]:r.events;
+  if(ev.length){ev.slice(-3).forEach(x=>toast(`${x.name} ${x.text}`,"ok"));clearTimeout(CREF);CREF=setTimeout(()=>{if(!modalOpen()||!$(".modal .dsc-l"))refresh()},400)}}
+ catch(x){}finally{CBUSY=false}}
+setInterval(collabBeat,2500);
+const TABL={src:"источники",ents:"сущности",graph:"граф",chain:"цепочку",time:"хронологию",audit:"журнал",tools:"инструменты",globe:"глобус"};
+function renderPeers(){const el=$("#peers");if(!el)return;
+ el.innerHTML=PEERS.map(p=>`<span class="peer" style="--pc:${p.color}" title="${esc(p.name)} · ${ROLEL[p.role]||""} · смотрит ${TABL[p.tab]||p.tab||"кейс"}">${esc(p.name.slice(0,1).toUpperCase())}</span>`).join("");
+ const n=(DISC.open_comments||0)+(DISC.open_tasks||0),c=$("#discn");if(c)c.textContent=n?n:"";
+ $$("#p-src tr[data-sid] .pdot").forEach(x=>x.remove());
+ for(const p of PEERS)if(p.focus&&p.focus.id&&p.focus.id[0]==="s"){const r=$(`#p-src tr[data-sid="${+p.focus.id.slice(1)}"] .ti`);
+  if(r)r.insertAdjacentHTML("afterbegin",`<span class="pdot" style="--pc:${p.color}" title="${esc(p.name)} смотрит этот источник"></span>`)}
+ if(tab==="graph")drawGraph()}
+function drawPeers(v){for(const p of PEERS){if(!p.focus||!p.focus.id)continue;const n=G.nodes.find(x=>x.id===p.focus.id);if(!n)continue;
+ cx.strokeStyle=p.color;cx.lineWidth=2.4/v.k;cx.beginPath();cx.arc(n.x,n.y,rad(n)+7/v.k,0,6.2832);cx.stroke();
+ cx.fillStyle=p.color;cx.font=`600 ${11/v.k}px Segoe UI,sans-serif`;cx.textAlign="left";cx.fillText(p.name,n.x+rad(n)+9/v.k,n.y-rad(n)-4/v.k)}}
+
+/* ---------- обсуждение и задачи ---------- */
+async function openDiscuss(target){if(!cur)return toast("Сначала выберите кейс","bad");let d;
+ try{d=await api("discuss?case="+cur.id)}catch(x){return toast(x.message,"bad")}
+ const same=c=>!target||(c.target&&c.target.id===target.id);
+ const cm=d.comments.filter(same).slice().reverse(),ts=d.tasks;
+ const one=c=>`<div class="dcm ${c.resolved?"res":""}"><div class="row" style="gap:6px;align-items:baseline"><b>${esc(c.author)}</b><span class="pmsg">${esc(c.ts)}</span>
+   ${c.target&&!target?`<a class="pmsg" data-tg="${esc(c.target.id)}">· ${esc(c.target.label||c.target.id)}</a>`:""}<div class="grow"></div>
+   <button class="ghost sm" data-res="${c.id}" data-v="${c.resolved?0:1}">${c.resolved?"Открыть снова":"Решено"}</button>${ME.guest&&c.author!==ME.username?"":`<button class="x" data-del="${c.id}" aria-label="Удалить"></button>`}</div>
+   <div class="dtx">${esc(c.text)}</div>${c.replies.map(r=>`<div class="drp"><b>${esc(r.author)}</b> <span class="pmsg">${esc(r.ts)}</span><div class="dtx">${esc(r.text)}</div></div>`).join("")}
+   <div class="row" style="gap:6px;margin-top:6px"><input class="drin" data-rp="${c.id}" placeholder="Ответить…"></div></div>`;
+ const tr=t=>`<tr class="${t.status}${t.overdue?" od":""}"><td><select data-ts="${t.id}">${[["open","Открыта"],["doing","В работе"],["done","Готово"]].map(([v,l])=>`<option value="${v}" ${t.status===v?"selected":""}>${l}</option>`).join("")}</select></td>
+   <td class="dtt">${esc(t.title)}</td><td>${esc(t.assignee||"—")}</td><td>${esc(t.due||"—")}${t.overdue?' <span class="badge bad">просрочено</span>':""}</td><td><button class="x" data-tdel="${t.id}" aria-label="Удалить"></button></td></tr>`;
+ const names=[...new Set([ME.username,...PEERS.map(p=>p.name),...ts.map(t=>t.assignee).filter(Boolean)])];
+ const b=modal(target?`Обсуждение: ${target.label||target.id}`:"Обсуждение и задачи",`<div class="dsc-l">
+  <div class="sec" style="margin-top:0"><b>${target?"Комментарии":"Комментарии к кейсу"}</b>
+   <textarea id="dnew" rows="2" placeholder="Что заметили, что проверить, с чем не согласны…" style="margin-top:6px"></textarea>
+   <div class="row" style="margin-top:6px"><button class="btn" id="dpost">Отправить</button>${target?`<button class="ghost" id="dall">Все комментарии</button>`:""}</div>
+   <div class="dlist">${cm.map(one).join("")||'<div class="pmsg" style="margin-top:8px">Комментариев пока нет.</div>'}</div></div>
+  ${target?"":`<div class="sec"><b>Задачи</b><div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px"><input id="tt" placeholder="Что сделать" style="flex:2;min-width:180px">
+   <input id="ta" list="tal" placeholder="Кто" style="flex:1;min-width:110px"><datalist id="tal">${names.map(n=>`<option value="${esc(n)}">`).join("")}</datalist>
+   <input id="td" type="date" style="width:auto"><button class="btn" id="tadd">Добавить</button></div>
+   ${ts.length?`<table class="t dtask"><thead><tr><th>Статус</th><th>Задача</th><th>Кто</th><th>Срок</th><th></th></tr></thead><tbody>${ts.map(tr).join("")}</tbody></table>`:'<div class="pmsg" style="margin-top:8px">Задач пока нет.</div>'}</div>`}</div>`);
+ const go=async p=>{try{await api("discuss",{case:cur.id,...p});collabBeat();openDiscuss(target)}catch(x){toast(x.message,"bad")}};
+ b.querySelector("#dpost").onclick=()=>go({action:"comment",text:b.querySelector("#dnew").value,target:target||null});
+ if(b.querySelector("#dall"))b.querySelector("#dall").onclick=()=>openDiscuss();
+ if(b.querySelector("#tadd"))b.querySelector("#tadd").onclick=()=>go({action:"task",title:b.querySelector("#tt").value,assignee:b.querySelector("#ta").value,due:b.querySelector("#td").value});
+ b.onclick=e=>{const t=e.target;if(t.dataset.res)go({action:"resolve",id:t.dataset.res,value:t.dataset.v==="1"});
+  if(t.dataset.del&&confirm("Удалить комментарий?"))go({action:"delete",id:t.dataset.del});
+  if(t.dataset.tdel&&confirm("Удалить задачу?"))go({action:"task_delete",id:t.dataset.tdel});
+  if(t.dataset.tg){closeModal();const n=G.nodes.find(x=>x.id===t.dataset.tg);if(t.dataset.tg[0]==="s"){SEL=+t.dataset.tg.slice(1);setTab("src")}else if(n){setTab("graph");graphSelect(n,true)}}};
+ b.onchange=e=>{if(e.target.dataset.ts)go({action:"task_set",id:e.target.dataset.ts,status:e.target.value})};
+ b.onkeydown=e=>{if(e.key==="Enter"&&e.target.dataset.rp&&e.target.value.trim())go({action:"reply",id:e.target.dataset.rp,text:e.target.value})}}
+$("#discb").onclick=()=>openDiscuss();
 $("#gchrono").onclick=chronoPanel;$("#gpuzzle").onclick=geoPuzzlePanel;$("#achb").onclick=openAch;$("#ancb").onclick=openAnchors;
 $("#inter").onclick=openIntersections;$("#brandb").onclick=openBrand;$("#pbb").onclick=openPlaybooks;$("#aib").onclick=openAi;
-setInterval(async()=>{if(!ME)return;try{const n=await api("notifications");if(n.length){n.forEach(x=>toast(x.text,"ok"));refresh()}}catch(x){}},20000);
+setInterval(async()=>{if(!ME||GUEST)return;try{const n=await api("notifications");if(n.length){n.forEach(x=>toast(x.text,"ok"));refresh()}}catch(x){}},20000);
 window.addEventListener("load",async()=>{themeColors();await setLang(pickLang("__LANG__"));showAuth()});
 </script></body></html>
 """

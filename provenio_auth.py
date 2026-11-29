@@ -23,7 +23,7 @@ import threading
 import time
 
 MIN_AGE = 18
-TERMS_VERSION = "2026-11-24"
+TERMS_VERSION = "2026-11-29"
 USER_RE = re.compile(r"^[A-Za-z0-9_.\-]{3,32}$")
 SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
 COMMON = {"password", "password1", "12345678", "123456789", "1234567890", "qwerty123", "qwertyui",
