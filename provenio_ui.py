@@ -37,6 +37,7 @@ import provenio_sec as SEC  # 2.4: магия, криминалистика фо
 import provenio_collab as CB  # 3.7: совместная работа над кейсом на расстоянии
 import provenio_proof as PF  # 3.9: протокол осмотра, окно времени, TLS-свидетель, цитаты, отсутствие
 import provenio_web2 as WB  # 3.9: мультиракурс, стёртое, песочница, скрытые данные, первоисточник
+import provenio_minds as MN  # 3.9: живые выводы, слепая проверка, часовой пояс, ферма, белые пятна, послужной список
 import provenio_qr as QR
 import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
 import provenio_ai_local as AL  # 3.5: локальная модель Ollama
@@ -348,6 +349,9 @@ def monitor_loop():
         except Exception:
             traceback.print_exc()
         threading.Thread(target=auto_backup, daemon=True).start()
+        if time.time() - globals().get("_LAST_LIVING", 0) > 600:
+            globals()["_LAST_LIVING"] = time.time()
+            threading.Thread(target=lambda: MN.living_scan(S), daemon=True).start()
         if time.time() - last_brand > 120:
             last_brand = time.time()
             threading.Thread(target=brand_loop_once, daemon=True).start()
@@ -794,7 +798,15 @@ def unique_api(path, q, body):
             return OP.puppet_use(S, str(body["id"]), int(body["case"]), body.get("what", ""))
         return OP.puppets(S)
     if path == "weights":
-        return AN.conclusion_weights(S, int(qv("case")))
+        w = AN.conclusion_weights(S, int(qv("case")))
+        try:
+            lv = MN.living(S, int(qv("case")))
+        except Exception:   # noqa: BLE001
+            lv = {}
+        for k, v in w.items():
+            if k in lv:
+                v["Живость"] = {"Состояние": lv[k]["Состояние"], "Причины": lv[k]["Причины"]}
+        return w
     if path == "icd":
         return AN.set_icd(S, int(body["case"]), int(body["step"]), body.get("p"), body.get("conf"))
     if path == "bias":
@@ -1374,6 +1386,28 @@ def api(path, q, body):
         return start_custom("inspect", url, lambda job: PF.inspection(S, cid, url, capture_fn(), job), saveable=False)
     if path == "tls_witness":
         return PF.tls_witness(S, int(body["id"]))
+    if path == "blind":
+        _, s = session_now()
+        who = s.get("user") or current_user()
+        lst = MN.blind_add(S, int(body["case"]), who, body.get("text", ""))
+        S.audit("blind_conclusion", f"case={body['case']} by={who}")
+        return [x for x in lst if x["author"] == who]
+    if path == "blind_compare":
+        return MN.blind_compare(S, int(qv("case")))
+    if path == "minds":
+        cid, kind = int(qv("case") or 0), qv("kind")
+        if kind == "tz":
+            return MN.timezone_profile(S, cid, qv("entity") or None)
+        if kind == "farm":
+            return MN.farm(S, cid)
+        if kind == "spots":
+            return MN.blind_spots(S, cid)
+        if kind == "track":
+            h = qv("host")
+            return (MN.suggest_reliability(S, h) or {"Сайт": h, "Итог": "в других кейсах не встречался"}) if h else MN.track_record(S)
+        if kind == "living":
+            return MN.living(S, cid)
+        raise ValueError("Неизвестный вид анализа")
     if path == "quote":
         return PF.add_quote(S, int(body["case"]), int(body["id"]), str(body.get("text", "")), body.get("parent") or None)
     if path == "qr":
@@ -1699,10 +1733,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (KeyError, ValueError) as e:
                     return self.out(400, {"error": str(e).strip("'")})
                 if sess.get("guest"):
-                    if p == "cases":
-                        res = [c for c in res if c["id"] == sess["case"]]
-                    elif p == "info":
-                        res = {k: v for k, v in res.items() if k not in ("data_dir", "browser")}
+                    res = CB.guest_filter(p, res, sess)
                 if body:
                     try:
                         CB.record(tok, sess.get("user") or current_user(), cid or CB.case_hint(S, p, q, body), p, bool(sess.get("guest")))
@@ -1712,7 +1743,8 @@ class Handler(BaseHTTPRequestHandler):
             if sess.get("guest") and (u.path.startswith("/download/") or u.path == "/report"):
                 kind = u.path[10:] if u.path.startswith("/download/") else "report"
                 ref = (q.get("case") or q.get("id") or ["0"])[0]
-                if kind == "package" or (kind not in ("caseimg", "blob") and str(ref) != str(sess["case"])):
+                if kind == "package" or (sess.get("role") == "blind" and kind not in ("caseimg", "blob")) or \
+                        (kind not in ("caseimg", "blob") and str(ref) != str(sess["case"])):
                     return self.out(403, {"error": "Недоступно гостю"})
             if sess.get("guest") and u.path.startswith("/snapshot/"):
                 if CB.case_of_file(S, os.path.basename(urllib.parse.unquote(u.path[10:]))) != sess["case"]:
@@ -2367,7 +2399,7 @@ mark{background:var(--warn);color:#111;border-radius:2px;padding:0 1px}
 .tl.lanesmode{padding-left:0}.tl.lanesmode::before{display:none}.tl.lanesmode .tlsw,.tl.lanesmode .ctrbox{margin-left:0!important}.lanes{overflow:hidden}.lanes svg{display:block;width:100%;height:auto}.lanes .ln{fill:var(--mu);font-size:11px}.lanes .lg{stroke:var(--line)}
 .lanes .lx{stroke:var(--line);stroke-dasharray:2 4}.lanes .lt{fill:var(--mu);font-size:10px}.lanes .ld{fill:var(--tx)}.lanes .ld.tool{fill:var(--bg);stroke:var(--tx);stroke-width:1.5}
 .cwt{margin:8px 0 4px;padding-top:8px;border-top:1px solid var(--line)}.cwrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.cwrow select{max-width:220px}
-.cwb{font-weight:600;font-size:12px;padding:2px 8px;border:1px solid var(--line2)}.cwb.strong{border-color:var(--tx)}.cwb.weak{border-style:dashed;color:var(--mu)}
+.cwb{font-weight:600;font-size:12px;padding:2px 8px;border:1px solid var(--line2)}.cwb.ok{border-color:var(--tx)}.cwb.bad{border-color:var(--bad,#e5484d);color:var(--bad,#e5484d)}.cwb.strong{border-color:var(--tx)}.cwb.weak{border-style:dashed;color:var(--mu)}
 .cww{font-size:12px;color:var(--mu);margin-top:4px}
 .bsrow{display:flex;gap:12px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}.bsrow input{margin-top:6px}.bsrow select{flex:none;max-width:150px}
 .w5{display:grid;grid-template-columns:150px 150px 1fr;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
@@ -2894,7 +2926,8 @@ $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPro
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
-  ["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
+  ["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi],
+  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -2977,6 +3010,7 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
   ${!tool?`<button class="ghost insp" data-id="${s.id}" title="Сверка часов, DNS, маршрут, TLS, снимки, окно времени и протокол с приложениями">Протокол осмотра</button>`:""}
   ${!tool&&String(s.url).startsWith("https")?`<button class="ghost tlsw" data-id="${s.id}" title="Сохранить цепочку сертификатов сервера сейчас и проверить её в журналах CT">TLS-свидетель</button>`:""}
   ${!tool?`<button class="ghost qte" data-id="${s.id}" title="Фраза проверяется по снимку и становится шагом цепочки">Цитата</button>`:""}
+  ${!tool?`<button class="ghost trk" data-host="${esc(hostOf(s.final_url||s.url))}" title="Как этот сайт вёл себя во всех ваших кейсах">Послужной список</button>`:""}
   ${!tool?`<button class="ghost qtool" data-tool="erased" data-id="${s.id}" title="Что убирали со страницы между версиями в архиве и сейчас">Стёртое</button>`:""}
   ${!tool?`<button class="ghost qtool" data-tool="hidden_data" data-id="${s.id}" title="Комментарии в коде, скрытые поля, данные для скриптов, метатеги">Скрытые данные</button>`:""}
   ${!tool?`<button class="ghost qtool" data-tool="multiview" data-id="${s.id}" title="Страница глазами разных посетителей: ПК, телефон, робот, Tor">Мультиракурс</button>`:""}
@@ -3007,6 +3041,7 @@ $("#p-src").onclick=async e=>{
   toast(f.state==="done"&&f.result.added?"Скриншот сохранён как доказательство":"Не удалось снять экран: "+(f.error||"браузер не ответил"),f.state==="done"&&f.result.added?"ok":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("exp")){openExpand(+b.dataset.id);return}
  if(b.classList.contains("w5b")){open5W(+b.dataset.id);return}
+ if(b.classList.contains("trk")){try{modal("Послужной список: "+b.dataset.host,fmtAny(await api("minds?kind=track&case="+cur.id+"&host="+encodeURIComponent(b.dataset.host))))}catch(x){toast(x.message,"bad")}return}
  if(b.classList.contains("qtool")){const s=st.sources.find(x=>x.id===+b.dataset.id);if(s)quickTool(b.dataset.tool,s.final_url||s.url,b);return}
  if(b.classList.contains("insp")){const s=st.sources.find(x=>x.id===+b.dataset.id);if(s)runInspection(s.final_url||s.url);return}
  if(b.classList.contains("tlsw")){b.classList.add("loading");try{const r=await api("tls_witness",{id:b.dataset.id});modal("TLS-свидетель",fmtAny(r));refresh()}catch(x){toast(x.message,"bad")}b.classList.remove("loading");return}
@@ -3893,7 +3928,9 @@ function renderChain(){const P=$("#p-chain");if(!P)return;if(!cur){P.innerHTML="
    <button class="ghost" data-ca="edit">Изменить</button><button class="ghost x2" data-ca="del" aria-label="Удалить шаг" title="Удалить шаг"></button></div></div>
    ${(kids.get(s.id)||[]).length?`<div class="ckids">${kids.get(s.id).map(node).join("")}</div>`:""}</div>`;
  const roots=kids.get(null)||[];
- P.innerHTML=`<div class="chbar"><div><b>Цепочка расследования</b><div class="hint">Путь от находки к находке: что нашли, где и к чему это привело. Когда вы запускаете инструмент из карточки на графе, шаг добавляется сам.</div></div>
+ const blind=ME&&ME.role==="blind"?`<div class="chbar"><div><b>Мой вывод вслепую</b><div class="hint">Вы видите улики и путь к ним, но не выводы владельца кейса. Сформулируйте свой — потом их сравнят.</div>
+   <textarea id="blt" rows="2" style="width:100%;margin-top:8px" placeholder="Например: аккаунты принадлежат одному человеку, живущему в UTC+3"></textarea></div><button class="btn" id="blgo">Записать</button></div><div id="bll"></div>`:"";
+ P.innerHTML=blind+`<div class="chbar"><div><b>Цепочка расследования</b><div class="hint">Путь от находки к находке: что нашли, где и к чему это привело. Когда вы запускаете инструмент из карточки на графе, шаг добавляется сам.</div></div>
   <button class="btn" id="chadd">Добавить шаг</button></div>
   ${roots.length?`<div class="ctree">${roots.map(node).join("")}</div>`
    :`<div class="empty"><b>Цепочка пуста</b>Начните с первой находки: «Добавить шаг», кнопка «В цепочку» в карточке графа или у источника.</div>`}
@@ -3901,6 +3938,8 @@ function renderChain(){const P=$("#p-chain");if(!P)return;if(!cur){P.innerHTML="
    return `<div class="chdrop"><div class="cap" style="padding:0 0 6px">Отброшенные зацепки · ${d.length}</div>${d.map(m=>{const x=m.kind==="entity"?st.entities.find(e=>e.id===m.ref_id):st.sources.find(s=>s.id===m.ref_id);
     return `<div class="sug"><span><b>${esc(x?(x.value||srcTitle(x)):"#"+m.ref_id)}</b> — ${esc(m.reason||"причина не указана")}</span><button class="ghost" data-undrop="${m.kind}:${m.ref_id}">Вернуть</button></div>`}).join("")}</div>`})()}`}
 $("#p-chain").onclick=async e=>{if(e.target.id==="chadd")return chainModal({parent:CHAIN_CUR});
+ if(e.target.id==="blgo"){const t=$("#blt").value.trim();if(!t)return toast("Сформулируйте вывод","bad");
+  try{const l=await api("blind",{case:cur.id,text:t});$("#blt").value="";$("#bll").innerHTML=l.map(x=>`<div class="sug"><span>${esc(x.text)}</span><span class="mu">${esc(x.ts.slice(0,16))}</span></div>`).join("");toast("Вывод записан","ok")}catch(x){toast(x.message,"bad")}return}
  const ud=e.target.closest("[data-undrop]");if(ud){const[k,i]=ud.dataset.undrop.split(":");await api("mark",{case:cur.id,kind:k,id:+i,status:""});await refresh();renderChain();return}
  const card=e.target.closest("[data-cid]");if(!card)return;const s=CHAIN.find(x=>x.id===+card.dataset.cid);if(!s)return;
  CHAIN_CUR=s.id;$$("#p-chain .ccard.cur").forEach(c=>c.classList.remove("cur"));card.classList.add("cur");
@@ -4054,6 +4093,7 @@ const PAL_TABS=[["src","Источники"],["ents","Сущности"],["graph
 function palItems(){const it=[];PAL_TABS.forEach(([t,l])=>it.push({g:"Раздел",l,f:()=>setTab(t)}));
  [["Проверка фото",openPhotoCheck],["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Berkeley Protocol",openBerkeley],["Журнал передачи",openCustody],["Журнал ИИ",openAiLog],
   ["Когнитивные искажения",openBias],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Матрица гипотез",openAch],
+  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],
   ["Поиск по всем кейсам",()=>openSearch()],["Корзина",openTrash],["Тур по программе",()=>startTour(0)],["Создать учебный кейс",makeDemo],["Резервные копии",openBackups],["Обсуждение и задачи",()=>openDiscuss()],["Совместная работа",openCollab],
   ["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["ИИ-сводка",openAi],["Настройки",openSettings]].forEach(([l,f])=>it.push({g:"Окно",l,f}));
  [["Отчёт HTML","report"],["Отчёт Word","docx"],["Отчёт PDF","pdf"],["Без персональных данных: HTML","report_redacted"],["Веб-архив WARC","warc"],["Пакет доказательств ZIP","evidence"],["Пакет кейса с подписью","package"]].forEach(([l,k])=>it.push({g:"Экспорт",l,f:()=>dl(k)}));
@@ -4092,6 +4132,7 @@ async function chainWeights(){if(!cur||!CHAIN.some(s=>s.kind==="conclusion"))ret
   box.innerHTML=`<div class="cwrow"><span class="cwb ${WCL[v["Оценка"]]}">Вес ${v["Вес"]} · ${v["Оценка"]}</span><span class="mu">независимых опор: ${v["Независимых опор"]}</span>
    <select data-icd="p" data-step="${id}" aria-label="Вероятность по шкале ICD 203"><option value="">вероятность…</option>${ICD.map(([k,l,r])=>`<option value="${k}" ${v.p===k?"selected":""}>${l} (${r})</option>`).join("")}</select>
    <select data-icd="conf" data-step="${id}" aria-label="Уверенность аналитика"><option value="">уверенность…</option>${Object.entries(ICDC).map(([k,l])=>`<option value="${k}" ${v.conf===k?"selected":""}>${l}</option>`).join("")}</select></div>
+   ${v["Живость"]?`<div class="cwrow"><span class="cwb ${{"держится":"ok","ослаблен":"mid","под угрозой":"bad","без опор":"weak"}[v["Живость"]["Состояние"]]||""}">Опоры: ${esc(v["Живость"]["Состояние"])}</span></div>${v["Живость"]["Причины"].map(x=>`<div class="cww">${esc(x)}</div>`).join("")}`:""}
    ${v["Слабые места"].map(x=>`<div class="cww">${esc(x)}</div>`).join("")}${v["Расплывчатые слова"].map(x=>`<div class="cww">«${esc(x["Слово"])}» — ${esc(x["Совет"])}</div>`).join("")}
    <div class="cwrow rvw"><span class="mu">Второй аналитик:</span><b>${(v["Проверка"]||{}).status==="confirmed"?"подтвердил":(v["Проверка"]||{}).status==="disputed"?"возразил":"не проверял"}</b>${(v["Проверка"]||{}).by?`<span class="mu">${esc(v["Проверка"].by)} · ${esc((v["Проверка"].ts||"").slice(0,16))}${v["Проверка"].comment?" — "+esc(v["Проверка"].comment):""}</span>`:""}
     <button class="ghost" data-rv="confirmed" data-step="${id}">Подтверждаю</button><button class="ghost" data-rv="disputed" data-step="${id}">Возражаю</button></div>`;
@@ -4637,7 +4678,7 @@ function guestJoin(){const a=$("#auth");a.hidden=false;const box=$("#abox");
  box.innerHTML=`<h2><small>Provenio __VER__</small>Приглашение в кейс</h2><div class="sub">Вас пригласили поработать над расследованием вместе. Данные остаются на компьютере владельца кейса; ваши действия видны участникам и попадают в журнал аудита.</div>
   <label class="f">Ваше имя<input id="gn" maxlength="60" autocomplete="name"></label><button class="btn" id="ggo" style="width:100%;margin-top:10px">Войти в кейс</button><div class="aerr" id="gerr"></div>`;
  const go=async()=>{try{const r=await aget("auth/join",{inv:PAGE_T,name:$("#gn").value});enter(r);document.body.classList.add("guest");
-   if(r.user.role==="reviewer")document.body.classList.add("reviewer");$("#userbox small").textContent="гость · "+ROLEL[r.user.role].toLowerCase();
+   if(r.user.role==="reviewer"||r.user.role==="blind")document.body.classList.add("reviewer");if(r.user.role==="blind")document.body.classList.add("blind");$("#userbox small").textContent="гость · "+ROLEL[r.user.role].toLowerCase();
    const bn=document.createElement("div");bn.className="rvbanner";bn.textContent=`Вы в кейсе «${r.user.case_name}» как ${ROLEL[r.user.role].toLowerCase()} · ${r.user.username}`;document.body.prepend(bn)}
   catch(x){$("#gerr").textContent=x.message}};
  $("#ggo").onclick=go;$("#gn").onkeydown=e=>{if(e.key==="Enter")go()};setTimeout(()=>$("#gn").focus(),50)}
@@ -5024,6 +5065,25 @@ function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=perfor
 
 
 /* =================== 3.9: ДОКАЗАТЕЛЬСТВА =================== */
+function hostOf(u){try{const h=new URL(u).hostname.toLowerCase();return h.startsWith("www.")?h.slice(4):h}catch(_){return ""}}
+const MINDS_T={spots:"Белые пятна",tz:"Сводный часовой пояс",farm:"Детектор фермы",track:"Послужной список сайтов"};
+async function openMinds(kind){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal(MINDS_T[kind],`<div class="hint">${{spots:"Чего не хватает кейсу: сущности с одним источником, слабые выводы, источники без скриншота, провалы в хронологии, непроверенные ответы ИИ.",
+  tz:"Явные смещения времени из результатов (коммиты, письма, EXIF, заголовки) и ритм активности: в какое время по UTC человек обычно активен.",
+  farm:"Аккаунты и сайты, похожие на одну сеть: ники по одному шаблону, создание в один короткий период, общие счётчики аналитики на разных сайтах.",
+  track:"Как сайты вели себя во всех ваших кейсах: сколько раз использовались, сколько раз их отбрасывали и ловили на противоречиях."}[kind]}</div>
+  ${kind==="tz"?`<div class="row" style="margin:8px 0"><input id="mze" placeholder="Только про… (ник, почта — необязательно)"><button class="ghost" id="mzr">Пересчитать</button></div>`:""}<div id="mzo"><div class="pmsg">Считаю…</div></div>`);
+ const run=async()=>{try{const e=b.querySelector("#mze");const r=await api(`minds?kind=${kind}&case=${cur.id}`+(e&&e.value.trim()?"&entity="+encodeURIComponent(e.value.trim()):""));
+  const rows=kind==="spots"?r["Список"]:kind==="track"?r["Таблица"]:null;
+  b.querySelector("#mzo").innerHTML=rows?(rows.length?`<div class="pmsg" style="margin:6px 0">${kind==="spots"?"Пятен: "+r["Пятен"]:"Сайтов: "+r["Сайтов"]}</div><table class="t"><tr>${Object.keys(rows[0]).map(k=>`<th>${esc(k)}</th>`).join("")}</tr>${rows.map(x=>`<tr>${Object.values(x).map(v=>`<td>${esc(String(v))}</td>`).join("")}</tr>`).join("")}</table>${r["Как читать"]?`<div class="hint" style="margin-top:8px">${esc(r["Как читать"])}</div>`:""}`:'<div class="empty" style="padding:20px">Ничего не найдено</div>'):fmtAny(r)}
+  catch(x){b.querySelector("#mzo").innerHTML=`<div class="flag bad">${esc(x.message)}</div>`}};
+ run();const r=b.querySelector("#mzr");if(r)r.onclick=run}
+async function openBlind(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Слепая проверка",`<div class="hint">Пригласите коллегу с ролью «Слепая проверка» (Совместная работа). Он увидит источники, сущности и цепочку без ваших выводов и рассуждений и запишет свои. Здесь — сравнение.</div>
+  <div class="row" style="margin:8px 0"><button class="ghost" id="blinv">Совместная работа</button></div><div id="blo"><div class="pmsg">Сравниваю…</div></div>`);
+ b.querySelector("#blinv").onclick=()=>{closeModal();openCollab()};
+ try{b.querySelector("#blo").innerHTML=fmtAny(await api("blind_compare?case="+cur.id))}catch(x){b.querySelector("#blo").innerHTML=`<div class="flag bad">${esc(x.message)}</div>`}}
+
 async function quickTool(name,q,btn){if(!cur)return;btn&&btn.classList.add("loading");
  try{const r=await api("job",{name,q,case:cur.id,autosave:1});const f=await waitJob(r.id);const t=(TOOLS.find(x=>x.id===name)||{}).tn||name;
   modal(t,f.state==="done"?fmtAny(f.result):`<div class="flag bad">${esc(f.error||"ошибка")}</div>`);if(f.state==="done")refresh()}
@@ -5106,6 +5166,9 @@ async function pultOpen(){if(!cur||!st)return;const P=$("#p-pult");
  $("#pint").innerHTML=`<div class="pblocks">${last.map((a,k)=>`<i class="${k===last.length-1?"last":""}" title="${esc(a.hash)}"></i>${k<last.length-1?"<s></s>":""}`).join("")}</div>
   <div class="pint">Журнал: <b class="${i.chain?"":"bad"}">${i.chain?"цел":"НАРУШЕН"}</b> · записей ${st.audit.length}<br>Снимки: <b>${i.snap_ok}</b> целы${i.snap_bad?` · <b class="bad">${i.snap_bad} нарушены</b>`:""}<br>Последний блок: ${esc((st.audit[0]||{}).hash||"—").slice(0,16)}</div>
   <button class="ghost" style="margin-top:10px" onclick="$('#ver').click()">Проверить сейчас</button>`;
+ api("weights?case="+cur.id).then(w=>{const v=Object.values(w);if(!v.length)return;const n=k=>v.filter(x=>(x["Живость"]||{})["Состояние"]===k).length;
+  const el=document.createElement("div");el.className="pint";el.style.marginTop="10px";el.innerHTML=`Выводы: <b>${n("держится")}</b> держатся${n("ослаблен")?` · <b class="bad">${n("ослаблен")} ослаблены</b>`:""}${n("под угрозой")?` · <b class="bad">${n("под угрозой")} под угрозой</b>`:""}`;
+  const p=$("#pint");if(p&&!p.querySelector(".plive")){el.classList.add("plive");p.append(el)}}).catch(()=>{});
  pultPeople();const C=pultContacts();
  $("#pcl").innerHTML=C.slice(0,9).map((c,k)=>`<div data-e="${c.e.id}"><span>${esc((TL[c.e.type]||c.e.type).slice(0,6))}</span><span title="${esc(c.e.value)}">${esc(c.e.value)}</span></div>`).join("")||'<div class="pmsg">Сущностей пока нет</div>';
  $("#pcl").onclick=e=>{const r=e.target.closest("[data-e]");if(r)openDossier(+r.dataset.e)};
@@ -5200,7 +5263,7 @@ async function vaultBox(el){if(!el)return;let v;try{v=await api("vault")}catch(x
   try{await api("vault",{action:a,password:pw});toast(a==="enable"?"Шифрование включено: база зашифруется при выходе":"Шифрование выключено","ok");vaultBox(el)}catch(x){toast(x.message,"bad")}}}
 
 /* =================== 3.7: СОВМЕСТНАЯ РАБОТА =================== */
-const ROLEL={editor:"Редактор",reviewer:"Проверяющий",owner:"Владелец"};
+const ROLEL={editor:"Редактор",reviewer:"Проверяющий",blind:"Слепая проверка",owner:"Владелец"};
 async function openCollab(){let s;try{s=await api("collab_admin",{})}catch(x){return toast(x.message,"bad")}
  const inv=s.invites.map(i=>`<div class="cinv"><div class="row" style="gap:8px;align-items:baseline"><b>${esc(i.label||"Без имени")}</b><span class="badge">${ROLEL[i.role]}</span>
    <span class="pmsg">кейс «${esc(i.case_name)}» · ${i.expires?"до "+new Date(i.expires*1000).toLocaleDateString():"бессрочно"}${i.online.length?" · сейчас в кейсе: "+esc(i.online.join(", ")):""}</span>
@@ -5218,7 +5281,7 @@ async function openCollab(){let s;try{s=await api("collab_admin",{})}catch(x){re
    ${s.tunnel?`<br>Туннель открыт: <code translate="no">${esc(s.tunnel)}</code>`:""}</div></div>
   <div class="sec"><b>Новое приглашение в кейс «${esc(cur?cur.name:"—")}»</b>
    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px"><input id="cil" placeholder="Кому (имя или пометка)" style="flex:1;min-width:160px">
-    <select id="cir" style="width:auto"><option value="editor">Редактор — работает с кейсом</option><option value="reviewer">Проверяющий — смотрит и подтверждает выводы</option></select>
+    <select id="cir" style="width:auto"><option value="editor">Редактор — работает с кейсом</option><option value="reviewer">Проверяющий — смотрит и подтверждает выводы</option><option value="blind">Слепая проверка — видит улики без ваших выводов и пишет свои</option></select>
     <select id="cid" style="width:auto"><option value="1">на 1 день</option><option value="7" selected>на 7 дней</option><option value="30">на 30 дней</option><option value="0">бессрочно</option></select>
     <button class="btn" id="cinew" ${cur?"":"disabled"}>Создать ссылку</button></div></div>
   <div class="sec"><b>Приглашения</b>${inv||'<div class="pmsg">Пока нет.</div>'}</div>

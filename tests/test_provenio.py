@@ -2293,5 +2293,115 @@ class InterfaceLangThemeTests(unittest.TestCase):
         self.assertEqual({c for c, _ in U.LANGS} >= {"ru", "en", "es", "de", "fr", "zh", "ar"}, True)
 
 
+class MindsTests(unittest.TestCase):
+    """3.9 (партия 3): живые выводы, слепая проверка, часовой пояс, ферма, белые пятна, послужной список."""
+
+    def _web(self, s, c, url, body, parent=None, status="OK 200"):
+        dg, fn = s._save_snapshot(body.encode(), "html")
+        sid = s.db.execute("INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,kind,ctype,parent_id) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (c, url, url, "2026-01-11 10:00:00 UTC", status, "A", dg, len(body), fn,
+                                                               "web", "text/html", parent)).lastrowid
+        s.db.commit()
+        return sid
+
+    def test_living_conclusion_weakens(self):
+        import provenio_minds as MD
+        s = new_store()
+        c = s.add_case("Живые")
+        a = self._web(s, c, "https://a.example/p", "<p>офис в Котке</p>")
+        st = s.chain_add(c, "source", "страница", ref=str(a))
+        con = s.chain_add(c, "conclusion", "Офис в Котке", parent_id=st)
+        self.assertEqual(MD.living(s, c)[str(con)]["Состояние"], "держится")
+        MD.living_scan(s)
+        self._web(s, c, "https://a.example/p", "<p>офис в Хельсинки</p>", parent=a)
+        lv = MD.living(s, c)[str(con)]
+        self.assertEqual(lv["Состояние"], "ослаблен")
+        self.assertIn("изменилась", lv["Причины"][0])
+        MD.living_scan(s)
+        n = s.db.execute("SELECT text FROM notifications WHERE case_id=?", (c,)).fetchall()
+        self.assertTrue(any("Офис в Котке" in r[0] for r in n))
+        s.mark(c, "source", a, "discarded", "фейк")
+        self.assertEqual(MD.living(s, c)[str(con)]["Состояние"], "под угрозой")
+
+    def test_blind_review_and_guest_guard(self):
+        import provenio_collab as CB
+        import provenio_minds as MD
+        s = new_store()
+        c = s.add_case("Слепая")
+        s.chain_add(c, "conclusion", "Аккаунты принадлежат одному человеку")
+        s.chain_add(c, "conclusion", "Офис находится в Котке")
+        MD.blind_add(s, c, "Анна", "аккаунты принадлежат одному человеку из Москвы")
+        r = MD.blind_compare(s, c)
+        self.assertEqual(r["Сравнение"][0]["Итог"], "совпал")
+        self.assertEqual(r["Не нашли при слепой проверке"], ["Офис находится в Котке"])
+        sess = {"case": c, "role": "blind", "guest": True}
+        for path in ("weights", "dossier", "blind_compare", "discuss"):
+            with self.assertRaises(CB.Denied):
+                CB.check(s, path, {"case": [str(c)]}, {}, sess)
+        self.assertEqual(CB.check(s, "chain", {"case": [str(c)]}, {}, sess), c)
+        self.assertEqual(CB.check(s, "blind", {}, {"case": c, "text": "x"}, sess), c)
+        a = s.chain_add(c, "source", "страница")
+        r1 = s.chain_add(c, "reasoning", "значит, один автор", parent_id=a)
+        n = s.chain_add(c, "note", "проверить почту", parent_id=r1)
+        seen = CB.guest_filter("chain", s.chain(c), sess)
+        self.assertFalse(any(x["kind"] in ("conclusion", "reasoning") for x in seen))
+        self.assertEqual(next(x for x in seen if x["id"] == n)["parent_id"], a)
+        self.assertEqual(len(CB.guest_filter("chain", s.chain(c), {"case": c, "role": "editor"})), len(s.chain(c)))
+
+    def test_timezone_profile(self):
+        import provenio_minds as MD
+        s = new_store()
+        c = s.add_case("Пояс")
+        commits = [{"date": f"2025-03-{d:02d}T{h:02d}:15:00+03:00", "msg": "fix"} for d, h in ((1, 10), (2, 11), (3, 23))]
+        utc = [f"2025-04-{1 + i % 28:02d}T{6 + i % 15:02d}:00:00Z" for i in range(40)]
+        s.add_tool_result(c, "github_user", "ivan", {"Коммиты": commits, "События": utc})
+        r = MD.timezone_profile(s, c)
+        self.assertEqual(r["Явные смещения времени"][0]["Смещение"], "+03:00")
+        self.assertTrue(r["По ритму активности"]["Вероятный пояс"].startswith("UTC"))
+        self.assertIn("+03:00", r["Вывод"])
+
+    def test_farm_detector(self):
+        import provenio_minds as MD
+        s = new_store()
+        c = s.add_case("Ферма")
+        sid, _ = s.add_tool_result(c, "x", "q", {"a": 1})
+        s._link_entities(c, sid, [("account", f"twitter:news_vesti{i}") for i in (1, 2, 3)])
+        for d, cr in (("a1.example", "2024-05-01"), ("a2.example", "2024-05-02"), ("a3.example", "2024-05-03")):
+            s.add_tool_result(c, "whois", d, {"Создан": cr})
+        for h in ("https://one.example/", "https://two.example/"):
+            self._web(s, c, h, "<script>gtag('config','G-ABCDEF1234')</script>")
+        s.db.commit()
+        r = MD.farm(s, c)
+        kinds = " ".join(g["Признак"] for g in r["Признаки"])
+        self.assertIn("news_vesti", kinds)
+        self.assertIn("трёх дней", kinds)
+        self.assertIn("G-ABCDEF1234", kinds)
+        self.assertGreaterEqual(r["Оценка «одна сеть», %"], 60)
+
+    def test_blind_spots_and_track_record(self):
+        import provenio_minds as MD
+        s = new_store()
+        c1, c2 = s.add_case("Один"), s.add_case("Два")
+        a = self._web(s, c1, "https://www.shady.example/x", "<p>email boss@shady.example</p>")
+        s._link_entities(c1, a, [("email", "boss@shady.example")])
+        s.db.commit()
+        b = self._web(s, c2, "https://shady.example/y", "<p>y</p>")
+        s.mark(c2, "source", b, "discarded", "подделка")
+        sp = MD.blind_spots(s, c1)
+        whys = [x["Почему"] for x in sp["Список"]]
+        self.assertIn("только один источник", whys)
+        self.assertIn("нет скриншота страницы", whys)
+        row = MD.suggest_reliability(s, "shady.example")
+        self.assertEqual((row["Использован"], row["Отброшен"]), (2, 1))
+        self.assertLessEqual(row["Предлагаемая надёжность"], row["Средняя оценка"])
+
+    def test_ui_module_aliases_do_not_clash(self):
+        import re
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "provenio_ui.py"), encoding="utf-8").read()
+        aliases = re.findall(r"^import (\w+) as (\w+)", src, re.M)
+        names = [a for _, a in aliases]
+        self.assertEqual(len(names), len(set(names)), [n for n in names if names.count(n) > 1])
+
+
 if __name__ == "__main__":
     unittest.main()

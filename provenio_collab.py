@@ -24,7 +24,7 @@ from http.server import ThreadingHTTPServer
 
 import provenio as P
 
-ROLES = {"editor": "Редактор", "reviewer": "Проверяющий"}
+ROLES = {"editor": "Редактор", "reviewer": "Проверяющий", "blind": "Слепая проверка"}
 COLORS = ["#e8a07a", "#8fb8f0", "#7bd88f", "#c9a8f0", "#f0c674", "#7fd6d0", "#f08a8a", "#d6c27f"]
 HOST_COLOR = "#f2f2f2"
 _LOCK = threading.RLock()
@@ -241,10 +241,13 @@ def case_of_file(store, name):
 # Пути, которые гостю недоступны совсем (настройки, аккаунт хозяина, другие кейсы, ключи и деньги хозяина)
 DENY = {"case", "settings", "lan", "collab_admin", "portable", "open_data_dir", "perf", "puppets", "package_check",
         "package_import", "update_check", "intersections", "ai_summary", "ct", "ransom_watch", "notifications",
-        "search", "backup", "vault", "update_install", "update_run", "demo_case", "boot"}
+        "search", "backup", "vault", "update_install", "update_run", "demo_case", "boot", "blind_compare"}
+# Слепой проверяющий не видит чужих выводов и их оценок
+BLIND_HIDE = {"weights", "dossier", "ach", "bias", "ai_log", "review", "trash", "taskbooks", "minds"}
+BLIND_OK = {"collab", "blob", "qr", "auth/logout", "auth/me", "blind"}
 READ_EXTRA = {"qr"}
 # Только чтение — доступно проверяющему
-READ = {"cases", "state", "timeline", "chain", "weights", "contradictions", "case_images", "berkeley", "mediacard",
+READ = {"cases", "state", "timeline", "chain", "weights", "minds", "contradictions", "case_images", "berkeley", "mediacard",
         "bias", "ai_log", "custody", "info", "netmode", "taskbooks", "versions", "diff", "dossier", "job_status",
         "anchors", "ach", "watches", "playbooks", "brand", "globe", "geopuzzle_features", "trash"}
 ALWAYS = {"collab", "discuss", "review", "auth/logout", "auth/me", "blob", "qr"}
@@ -252,6 +255,21 @@ ALWAYS = {"collab", "discuss", "review", "auth/logout", "auth/me", "blob", "qr"}
 
 class Denied(Exception):
     pass
+
+
+def guest_filter(path, res, sess):
+    """Что гость получает в ответе: только свой кейс, без путей хозяина; слепому — цепочка без выводов и рассуждений."""
+    if path == "cases":
+        return [c for c in res if c["id"] == sess["case"]]
+    if path == "info":
+        return {k: v for k, v in res.items() if k not in ("data_dir", "browser")}
+    if path == "chain" and sess.get("role") == "blind" and isinstance(res, list):
+        hid = {x["id"]: x.get("parent_id") for x in res if x["kind"] in ("conclusion", "reasoning")}
+
+        def up(pid, depth=0):
+            return up(hid[pid], depth + 1) if pid in hid and depth < 500 else pid
+        return [dict(x, parent_id=up(x.get("parent_id"))) for x in res if x["id"] not in hid]
+    return res
 
 
 def check(store, path, q, body, sess, jobs=None):
@@ -267,6 +285,10 @@ def check(store, path, q, body, sess, jobs=None):
         reading = base in READ and (not body or base in ("globe",))
         if not (reading or base in ALWAYS):
             raise Denied("Режим проверяющего: можно смотреть кейс, обсуждать и подтверждать выводы")
+    if role == "blind":
+        reading = base in READ and base not in BLIND_HIDE and not body
+        if not (reading or base in BLIND_OK):
+            raise Denied("Слепая проверка: видны улики и цепочка без чужих выводов; свой вывод — «Мой вывод вслепую»")
     if base == "job":
         if not cfg().get("allow_tools", True):
             raise Denied("Хозяин запретил гостям запускать инструменты")
