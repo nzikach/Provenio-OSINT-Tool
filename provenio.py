@@ -200,6 +200,7 @@ def extract_entities(html_text, base_url):
         digits = re.sub(r"\D", "", m)
         if 10 <= len(digits) <= 15:
             found.add(("phone", "+" + digits))
+    found |= text_entities(text)
     for m in RE_IP.findall(text):
         try:
             ip = ipaddress.ip_address(m)
@@ -254,6 +255,111 @@ def _strings(data, out, limit=5000):
     return out
 
 
+# --- 3.5: новые типы сущностей ------------------------------------------------------------
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+RE_BTC = re.compile(r"\b(bc1[ac-hj-np-z02-9]{25,62}|[13][1-9A-HJ-NP-Za-km-z]{25,34})\b")
+RE_ETH = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
+RE_TRX = re.compile(r"\bT[1-9A-HJ-NP-Za-km-z]{33}\b")
+RE_IBAN = re.compile(r"\b([A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?)\b")
+RE_PLATE = re.compile(r"(?<![\w])([АВЕКМНОРСТУХ]\s?\d{3}\s?[АВЕКМНОРСТУХ]{2}\s?\d{2,3})(?![\w])")
+PERSON_KEYS = re.compile(r"^(name|full_?name|real_?name|display_?name|displayname|имя|фио|имя владельца|автор|author|"
+                         r"registrant_name|руководитель|основатель|имена в коммитах)$", re.I)
+ORG_KEYS = re.compile(r"^(company|organization|organisation|org|registrant_org|организация|компания|название|"
+                      r"работодатель|материнская компания|кем выдан)$", re.I)
+ADDR_KEYS = re.compile(r"^(address|адрес|юр\. адрес|штаб-квартира|location|место|current_?location|регион)$", re.I)
+HASH_KEYS = re.compile(r"^(md5|sha-?1|sha-?256|хэш|hash)$", re.I)
+
+
+def _b58check(s):
+    n = 0
+    for c in s:
+        if c not in _B58:
+            return False
+        n = n * 58 + _B58.index(c)
+    raw = n.to_bytes(25, "big") if n.bit_length() <= 200 else b""
+    return len(raw) == 25 and hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()[:4] == raw[21:]
+
+
+def _iban_ok(s):
+    s = s.replace(" ", "")
+    if not 15 <= len(s) <= 34:
+        return False
+    r = s[4:] + s[:4]
+    try:
+        return int("".join(str(int(c, 36)) for c in r)) % 97 == 1
+    except ValueError:
+        return False
+
+
+def text_entities(text):
+    """Кошельки, счета IBAN, госномера из произвольного текста (с проверкой контрольных сумм)."""
+    out = set()
+    for m in RE_BTC.findall(text):
+        if m.startswith("bc1") or _b58check(m):
+            out.add(("wallet", "btc:" + m))
+    for m in RE_ETH.findall(text):
+        if not re.fullmatch(r"0x0+|0x[fF]+", m):
+            out.add(("wallet", "eth:" + m.lower()))
+    for m in RE_TRX.findall(text):
+        out.add(("wallet", "trx:" + m))
+    for m in RE_IBAN.findall(text):
+        if _iban_ok(m):
+            out.add(("iban", m.replace(" ", "")))
+    for m in RE_PLATE.findall(text):
+        out.add(("plate", m.replace(" ", "")))
+    return out
+
+
+def _kv(data, out, depth=0):
+    if depth > 6 or len(out) > 2000:
+        return out
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if isinstance(v, str):
+                out.append((str(k), v))
+            elif isinstance(v, list) and v and all(isinstance(x, str) for x in v[:5]):
+                out += [(str(k), x) for x in v[:20]]
+            else:
+                _kv(v, out, depth + 1)
+    elif isinstance(data, list):
+        for v in data[:200]:
+            _kv(v, out, depth + 1)
+    return out
+
+
+def structured_entities(data):
+    """Люди, организации, адреса, хэши файлов и IMEI из именованных полей результата инструмента."""
+    out = set()
+    for k, v in _kv(data, []):
+        v = " ".join(v.split())
+        if not v or v in ("—", "-", "нет", "не указано", "не указан", "скрыто") or len(v) > 160:
+            continue
+        if PERSON_KEYS.match(k) and 2 <= len(v.split()) <= 5 and re.search(r"[A-Za-zА-Яа-яЁё]{2}", v) and "@" not in v and "http" not in v:
+            out.add(("person", v))
+        elif ORG_KEYS.match(k) and len(v) >= 3 and "http" not in v:
+            out.add(("org", v))
+        elif ADDR_KEYS.match(k) and len(v) >= 6 and re.search(r"[A-Za-zА-Яа-я]", v) and "http" not in v:
+            out.add(("address", v))
+        elif HASH_KEYS.match(k) and re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", v):
+            out.add(("hash", v.lower()))
+        elif re.search(r"imei", k, re.I) and re.fullmatch(r"\d{15}", v):
+            out.add(("imei", v))
+    return out
+
+
+def text_simhash(text):
+    """Simhash видимого текста по тройкам слов: копии одного текста на разных сайтах дают близкие отпечатки."""
+    words = re.findall(r"\w{3,}", text.lower())[:20000]
+    if len(words) < 60:
+        return None
+    v = [0] * 64
+    for i in range(len(words) - 2):
+        h = int.from_bytes(hashlib.md5(" ".join(words[i:i + 3]).encode()).digest()[:8], "big")
+        for b in range(64):
+            v[b] += 1 if h >> b & 1 else -1
+    return sum(1 << b for b in range(64) if v[b] > 0)
+
+
 def extract_entities_data(data, cap=500):
     """Сущности из результата инструмента (dict/list): email, IP, телефоны, домены, аккаунты."""
     found = set()
@@ -273,12 +379,14 @@ def extract_entities_data(data, cap=500):
                 pass
         if s.startswith("+") and RE_PHONE.fullmatch(s.strip()):
             found.add(("phone", "+" + re.sub(r"\D", "", s)))
+        found |= text_entities(s)
         # «голые» домены — только если строка целиком похожа на хост
         cand = low.strip().rstrip(".")
         if len(cand) < 254 and RE_DOMAIN.fullmatch(cand):
             tld = cand.rsplit(".", 1)[-1]
             if tld not in FILE_EXT and cand not in SERVICE_HOSTS:
                 found.add(("domain", cand[4:] if cand.startswith("www.") else cand))
+    found |= structured_entities(data)
     return found
 
 
@@ -433,6 +541,12 @@ class Store:
             id INTEGER PRIMARY KEY, case_id INTEGER, created TEXT, kind TEXT, subject TEXT, digest TEXT,
             proof BLOB, status TEXT DEFAULT 'pending', height INTEGER, block_time TEXT);
         CREATE TABLE IF NOT EXISTS ach(case_id INTEGER PRIMARY KEY, data TEXT, updated TEXT);
+        CREATE TABLE IF NOT EXISTS marks(
+            id INTEGER PRIMARY KEY, case_id INTEGER, kind TEXT, ref_id INTEGER, status TEXT, reason TEXT DEFAULT '',
+            updated TEXT, UNIQUE(case_id, kind, ref_id));
+        CREATE TABLE IF NOT EXISTS merges(
+            id INTEGER PRIMARY KEY, case_id INTEGER, kept_id INTEGER, merged_type TEXT, merged_value TEXT,
+            merged_links TEXT, kept_links TEXT, created TEXT);
         CREATE TABLE IF NOT EXISTS chain(
             id INTEGER PRIMARY KEY, case_id INTEGER, parent_id INTEGER, kind TEXT, ref TEXT DEFAULT '',
             title TEXT, note TEXT DEFAULT '', created TEXT);
@@ -441,7 +555,8 @@ class Store:
         have = {r[1] for r in self.db.execute("PRAGMA table_info(sources)")}
         for name, decl in (("kind", "TEXT DEFAULT 'web'"), ("tool", "TEXT DEFAULT ''"),
                            ("query", "TEXT DEFAULT ''"), ("parent_id", "INTEGER"),
-                           ("ctype", "TEXT DEFAULT 'text/html'"), ("found_on", "INTEGER")):
+                           ("ctype", "TEXT DEFAULT 'text/html'"), ("found_on", "INTEGER"),
+                           ("textsig", "TEXT DEFAULT ''")):
             if name not in have:
                 self.db.executescript(f"ALTER TABLE sources ADD COLUMN {name} {decl}")
         # 3.0: «logo@2x.png» и подобные — не email, а файл (UNIQUE не нарушается: тип новый)
@@ -700,8 +815,111 @@ class Store:
             self.db.commit()
             self.audit("source_deleted", f"id={sid}")
 
+    # --- 3.5: разметка, слияние сущностей, копии текста
+    MARKS = ("reviewed", "important", "discarded")
+
+    def mark(self, case_id, kind, ref_id, status, reason=""):
+        if kind not in ("entity", "source"):
+            raise ValueError("Неизвестный объект разметки")
+        with self.lock:
+            if not status:
+                self.db.execute("DELETE FROM marks WHERE case_id=? AND kind=? AND ref_id=?", (case_id, kind, ref_id))
+            else:
+                if status not in self.MARKS:
+                    raise ValueError("Неизвестная метка")
+                self.db.execute("INSERT OR REPLACE INTO marks(case_id,kind,ref_id,status,reason,updated) VALUES(?,?,?,?,?,?)",
+                                (case_id, kind, ref_id, status, str(reason or "")[:1000], now_iso()))
+            self.db.commit()
+            self.audit("mark", f"кейс {case_id}: {kind} {ref_id} -> {status or 'снята'}" + (f" ({reason})" if reason else ""))
+
+    def marks(self, case_id):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT kind, ref_id, status, reason, updated FROM marks WHERE case_id=?", (case_id,))]
+
+    def merge_entities(self, case_id, keep_id, other_id):
+        if keep_id == other_id:
+            raise ValueError("Это одна и та же сущность")
+        with self.lock:
+            k = self.db.execute("SELECT * FROM entities WHERE id=? AND case_id=?", (keep_id, case_id)).fetchone()
+            o = self.db.execute("SELECT * FROM entities WHERE id=? AND case_id=?", (other_id, case_id)).fetchone()
+            if not k or not o:
+                raise ValueError("Сущность не найдена в этом кейсе")
+            kl = [r["source_id"] for r in self.db.execute("SELECT source_id FROM links WHERE entity_id=?", (keep_id,))]
+            ol = [r["source_id"] for r in self.db.execute("SELECT source_id FROM links WHERE entity_id=?", (other_id,))]
+            for sid in ol:
+                self.db.execute("INSERT OR IGNORE INTO links(entity_id, source_id) VALUES(?,?)", (keep_id, sid))
+            self.db.execute("DELETE FROM links WHERE entity_id=?", (other_id,))
+            self.db.execute("DELETE FROM entities WHERE id=?", (other_id,))
+            self.db.execute("DELETE FROM marks WHERE case_id=? AND kind=? AND ref_id=?", (case_id, "entity", other_id))
+            self.db.execute("INSERT INTO merges(case_id,kept_id,merged_type,merged_value,merged_links,kept_links,created) "
+                            "VALUES(?,?,?,?,?,?,?)", (case_id, keep_id, o["type"], o["value"], json.dumps(ol), json.dumps(kl), now_iso()))
+            self.db.commit()
+            self.audit("entities_merged", f"кейс {case_id}: «{o['value']}» объединена с «{k['value']}»")
+
+    def merges(self, case_id):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT id, kept_id, merged_type, merged_value, created FROM merges WHERE case_id=? ORDER BY id", (case_id,))]
+
+    def split_entity(self, merge_id):
+        with self.lock:
+            m = self.db.execute("SELECT * FROM merges WHERE id=?", (merge_id,)).fetchone()
+            if not m:
+                raise ValueError("Запись о слиянии не найдена")
+            self.db.execute("INSERT OR IGNORE INTO entities(case_id,type,value) VALUES(?,?,?)", (m["case_id"], m["merged_type"], m["merged_value"]))
+            eid = self.db.execute("SELECT id FROM entities WHERE case_id=? AND type=? AND value=?",
+                                  (m["case_id"], m["merged_type"], m["merged_value"])).fetchone()["id"]
+            alive = {r["id"] for r in self.db.execute("SELECT id FROM sources WHERE case_id=?", (m["case_id"],))}
+            for sid in json.loads(m["merged_links"] or "[]"):
+                if sid in alive:
+                    self.db.execute("INSERT OR IGNORE INTO links(entity_id, source_id) VALUES(?,?)", (eid, sid))
+            kept = set(json.loads(m["kept_links"] or "[]"))
+            for sid in json.loads(m["merged_links"] or "[]"):
+                if sid not in kept:
+                    self.db.execute("DELETE FROM links WHERE entity_id=? AND source_id=?", (m["kept_id"], sid))
+            self.db.execute("DELETE FROM merges WHERE id=?", (merge_id,))
+            self.db.commit()
+            self.audit("entities_split", f"«{m['merged_value']}» снова отдельно")
+            return eid
+
+    def source_copies(self, case_id):
+        """Источники-копии: тексты разных страниц почти совпадают (simhash, расхождение ≤ 4 бит из 64).
+        Возвращает {id источника: (id первого источника группы, сходство %)}."""
+        with self.lock:
+            srcs = [s for s in self.sources(case_id) if s.get("kind") != "tool"]
+            sig = {}
+            for s in srcs:
+                v = s.get("textsig") or ""
+                if not v:
+                    data = self.snapshot_bytes(s)
+                    h = text_simhash(snapshot_text(data, s.get("ctype") or "text/html")) if data else None
+                    v = str(h) if h is not None else "-"
+                    self.db.execute("UPDATE sources SET textsig=? WHERE id=?", (v, s["id"]))
+                if v != "-":
+                    sig[s["id"]] = int(v)
+            self.db.commit()
+        roots = {}
+        for s in srcs:
+            r = s
+            while r.get("parent_id"):
+                r = next((x for x in srcs if x["id"] == r["parent_id"]), None) or {}
+            roots[s["id"]] = r.get("id", s["id"])
+        ids = sorted(sig)
+        out = {}
+        for i, a in enumerate(ids):
+            for b in ids[:i]:
+                if roots.get(a) == roots.get(b):
+                    continue
+                d = bin(sig[a] ^ sig[b]).count("1")
+                if d <= 4:
+                    first = out.get(b, (b, 0))[0]
+                    out[a] = (first, round(100 - d / 64 * 100))
+                    break
+        return out
+
     # --- цепочка расследования: шаги «что нашли → где → куда это привело»
-    CHAIN_KINDS = ("entity", "source", "tool", "note", "conclusion")
+    CHAIN_KINDS = ("entity", "source", "tool", "note", "reasoning", "conclusion")
 
     def chain(self, case_id):
         with self.lock:
@@ -800,6 +1018,10 @@ class Store:
 
     def _entities(self, case_id):
         out = []
+        try:
+            copies = {k: v[0] for k, v in self.source_copies(case_id).items()}
+        except Exception:
+            copies = {}
         rows = self.db.execute("SELECT * FROM entities WHERE case_id=? ORDER BY type,value",
                                (case_id,)).fetchall()
         for e in rows:
@@ -807,7 +1029,7 @@ class Store:
                 "SELECT s.* FROM sources s JOIN links l ON l.source_id=s.id "
                 "WHERE l.entity_id=?", (e["id"],))]
             out.append({"id": e["id"], "type": e["type"], "value": e["value"],
-                        "sources": srcs, "confidence": confidence(srcs)})
+                        "sources": srcs, "confidence": confidence(srcs, copies)})
         return out
 
     # --- версии и мониторинг изменений
@@ -1162,12 +1384,16 @@ def contradictions(store, case_id):
     return out
 
 
-def confidence(sources):
+def confidence(sources, copies=None):
     """Достоверность 0-100: независимые домены с учётом надёжности источника.
-    Один домен считается один раз (берём максимальную надёжность)."""
+    Один домен считается один раз (берём максимальную надёжность). Копии одного текста
+    на разных сайтах (copies: id -> id первого источника) считаются одним источником."""
     best = {}
+    copies = copies or {}
+    heads = set(copies.values())
     for s in sources:
-        h = host_of(s["final_url"] or s["url"])
+        sid = s.get("id")
+        h = f"copy#{copies.get(sid, sid)}" if (sid in copies or sid in heads) else host_of(s.get("final_url") or s["url"])
         best[h] = max(best.get(h, 0), s["reliability"] or 3)
     miss = 1.0
     for rel in best.values():
@@ -1641,7 +1867,7 @@ def save_settings(s):
 
 
 # ----------------------------------------------------------------- отчёт
-_CHAIN_LABEL = {"entity": "Находка", "source": "Источник", "tool": "Инструмент", "note": "Заметка", "conclusion": "Вывод"}
+_CHAIN_LABEL = {"entity": "Находка", "source": "Источник", "tool": "Инструмент", "note": "Заметка", "reasoning": "Рассуждение", "conclusion": "Вывод"}
 
 
 def chain_report_html(steps):
@@ -1667,6 +1893,13 @@ def chain_report_html(steps):
 def build_report(store, case):
     srcs, ents = store.sources(case["id"]), store.entities(case["id"])
     chain_html = chain_report_html(store.chain(case["id"]))
+    ent_by_id = {x["id"]: x for x in ents}
+    src_by_id = {x["id"]: x for x in srcs}
+    dropped = [m for m in store.marks(case["id"]) if m["status"] == "discarded"]
+    if dropped:
+        chain_html += "<h2>Отброшенные зацепки</h2><table><tr><th>Что</th><th>Почему отброшено</th><th>Когда</th></tr>" + "".join(
+            f"<tr><td>{html.escape((ent_by_id.get(m['ref_id']) or {}).get('value') or (src_by_id.get(m['ref_id']) or {}).get('url') or str(m['ref_id']))}</td>"
+            f"<td>{html.escape(m['reason'] or '—')}</td><td>{html.escape(m['updated'])}</td></tr>" for m in dropped) + "</table>"
     atts = store.attachments(case["id"])
     ok, bad = store.verify_snapshots(case["id"])
     chain_ok, broken = store.verify_audit()

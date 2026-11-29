@@ -943,6 +943,64 @@ class ChainTests(unittest.TestCase):
         self.assertEqual([(x["kind"], x["parent_id"]) for x in steps], [("note", None), ("conclusion", sid)])
 
 
+class BatchATests(unittest.TestCase):
+    """3.5 (A): новые типы сущностей, копии текста, слияние, метки, отброшенные зацепки в отчёте."""
+
+    def test_new_entity_types(self):
+        t = P.text_entities("btc 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa, битый 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb, "
+                            "eth 0x742d35Cc6634C0532925a3b844Bc454e4438f44e, IBAN GB82 WEST 1234 5698 7654 32, плохой GB00 WEST 1234 5698 7654 32, авто А123ВС77")
+        self.assertIn(("wallet", "btc:1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"), t)
+        self.assertNotIn(("wallet", "btc:1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb"), t)
+        self.assertIn(("iban", "GB82WEST12345698765432"), t)
+        self.assertFalse(any(v.startswith("GB00") for k, v in t if k == "iban"))
+        self.assertIn(("plate", "А123ВС77"), t)
+        st_ = P.structured_entities({"Имя": "Linus Torvalds", "Организация": "Linux Foundation", "Место": "Portland, Oregon",
+                                     "name": "x", "Имя ": "—"})
+        self.assertEqual(st_, {("person", "Linus Torvalds"), ("org", "Linux Foundation"), ("address", "Portland, Oregon")})
+
+    def _page(self, s, c, url, html_):
+        dg, fn = s._save_snapshot(html_.encode(), "html")
+        sid = s.db.execute("INSERT INTO sources(case_id,url,fetched,status,title,sha256,size,snapshot,kind,ctype) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (c, url, "2026-01-11 10:00:00 UTC", "OK 200", "p", dg, len(html_), fn, "web", "text/html")).lastrowid
+        s.db.commit()
+        return sid
+
+    def test_copies_do_not_inflate_confidence(self):
+        s = new_store()
+        c = s.add_case("Копии")
+        txt = "<p>" + " ".join(f"слово{i} текст статьи про схему и её участников номер {i}" for i in range(80)) + "</p>"
+        a = self._page(s, c, "https://a.example/x", txt)
+        b = self._page(s, c, "https://b.example/y", txt.replace("слово5", "СЛОВО5"))
+        self.assertEqual(s.source_copies(c), {b: (a, 100)})
+        for sid in (a, b):
+            s._link_entities(c, sid, {("email", "x@corp.ru")})
+        self.assertEqual(s.entities(c)[0]["confidence"], 45, "две копии одного текста = один источник")
+
+    def test_merge_split_marks(self):
+        s = new_store()
+        c = s.add_case("Слияние")
+        a = self._page(s, c, "https://a.example/1", "<p>a</p>")
+        b = self._page(s, c, "https://b.example/2", "<p>b</p>")
+        s._link_entities(c, a, {("email", "xy@gmail.com")})
+        s._link_entities(c, b, {("email", "x.y@gmail.com")})
+        ids = {e["value"]: e["id"] for e in s.entities(c)}
+        s.merge_entities(c, ids["xy@gmail.com"], ids["x.y@gmail.com"])
+        ents = s.entities(c)
+        self.assertEqual([(e["value"], len(e["sources"])) for e in ents], [("xy@gmail.com", 2)])
+        s.split_entity(s.merges(c)[0]["id"])
+        self.assertEqual(sorted((e["value"], len(e["sources"])) for e in s.entities(c)), [("x.y@gmail.com", 1), ("xy@gmail.com", 1)])
+        with self.assertRaises(ValueError):
+            s.mark(c, "entity", ids["xy@gmail.com"], "магия")
+        s.mark(c, "entity", ids["xy@gmail.com"], "discarded", "тестовый ящик")
+        self.assertEqual(s.marks(c)[0]["reason"], "тестовый ящик")
+        html_ = P.build_report(s, {"id": c, "name": "Слияние", "created": ""})
+        self.assertIn("Отброшенные зацепки", html_)
+        self.assertIn("тестовый ящик", html_)
+        s.mark(c, "entity", ids["xy@gmail.com"], None)
+        self.assertEqual(s.marks(c), [])
+        self.assertTrue(s.verify_audit()[0])
+
+
 class UniqueV34Tests(unittest.TestCase):
     """3.4: противоречия в датах, погода на момент съёмки, картинки кейса."""
 

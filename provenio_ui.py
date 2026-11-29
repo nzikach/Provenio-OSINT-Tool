@@ -91,12 +91,17 @@ def state(cid):
                  for x in S.intersections(cid)}
         audit = [dict(r) for r in S.db.execute(
             "SELECT id,ts,action,detail,hash FROM audit ORDER BY id DESC LIMIT 300")]
+        marks = S.marks(cid)
+        merges = S.merges(cid)
+        copies = S.source_copies(cid)
     out_src = []
     for s in srcs:
         d = {k: s.get(k) for k in keys}
         m = mons.get(s["id"])
         d["monitor"] = {"interval": m["interval_min"], "last": m["last_check"], "changes": m["changes"]} if m else None
         d["versions"] = children.get(s["id"], 0)
+        if s["id"] in copies:
+            d["copy_of"], d["copy_sim"] = copies[s["id"]]
         d["att"] = [{"kind": a["kind"], "file": a["file"], "sha256": a["sha256"], "size": a["size"]}
                     for a in atts.get(s["id"], [])]
         out_src.append(d)
@@ -106,6 +111,8 @@ def state(cid):
                       "conf": e["confidence"], "src": [s["id"] for s in e["sources"]],
                       "other": inter.get((e["type"], e["value"]), [])} for e in ents],
         "audit": audit,
+        "marks": marks,
+        "merges": merges,
         "integrity": {"snap_ok": ok, "snap_bad": len(bad), "chain": chain},
     }
 
@@ -686,6 +693,14 @@ def api(path, q, body):
         return {"id": S.add_case(name)}
     if path == "state":
         return state(int(qv("case")))
+    if path == "mark":
+        S.mark(int(body["case"]), str(body.get("kind", "entity")), int(body["id"]), body.get("status") or None, body.get("reason", ""))
+        return {}
+    if path == "merge":
+        S.merge_entities(int(body["case"]), int(body["keep"]), int(body["other"]))
+        return {}
+    if path == "split":
+        return {"id": S.split_entity(int(body["id"]))}
     if path == "case_images":
         return case_images(int(qv("case")))
     if path == "contradictions":
@@ -1529,6 +1544,21 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
 .ctr{margin:10px 0}.ctr .ghost{height:28px;padding:0 10px;font-size:12px}
 .gtime{display:inline-flex;align-items:center;gap:8px;background:rgba(13,13,13,.95);border:1px solid var(--line);border-radius:var(--r);padding:0 10px 0 2px;height:30px}
 .gtime input[type=range]{width:160px}.gtime #gtl{font-size:12px;color:var(--mu);white-space:nowrap}.gtime .ghost{border:0;background:none}
+.mk{font-size:11px;font-weight:600;border:1px solid var(--line2);border-radius:4px;padding:0 5px;margin-left:6px;vertical-align:1px}
+.mk-important{color:var(--warn);border-color:rgba(230,193,90,.5)}.mk-reviewed{color:var(--ok);border-color:rgba(123,216,143,.45)}
+.mk-discarded{color:var(--mu2);text-decoration:line-through}
+.mkbar{display:flex;gap:6px;flex-wrap:wrap}.mkbar .ghost{height:28px;padding:0 10px;font-size:12px}
+.mkbar .ghost.on{background:var(--ac);color:var(--ac-tx);border-color:var(--ac)}
+.xbox{border:1px solid var(--line);border-radius:var(--r2);background:var(--surface);padding:10px 12px;margin-bottom:12px}
+.lead{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:none;border:0;color:var(--tx);font:13px var(--font);
+ padding:6px 4px;border-radius:5px;cursor:pointer;min-height:30px}
+.lead:hover{background:var(--raised)}.lead i{width:7px;height:7px;border-radius:50%;flex:0 0 7px}
+.lead b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}.lead .mu{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sug{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line);font-size:12.5px}
+.sug:last-child{border-bottom:0}.sug .ghost{height:28px;padding:0 10px;font-size:12px;flex-shrink:0}
+.dx{border:1px solid var(--line);border-radius:var(--r2);padding:10px 12px;margin:0 0 10px}
+.chdrop{margin-top:22px;max-width:780px;border:1px solid var(--line);border-radius:var(--r2);padding:10px 12px;background:var(--surface)}
+.ccard.k-reasoning{border-left-color:#c9a8f0}
 .chbar{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;margin-bottom:16px}
 .chbar .hint{max-width:640px;margin-top:3px}
 .ctree{display:flex;flex-direction:column;gap:10px}
@@ -1909,7 +1939,7 @@ label.f input{height:36px}
  </div>
  <div class="panels">
   <div class="panel on" id="p-src"></div>
-  <div class="panel" id="p-ents"><div class="chips" id="chips"></div><div id="ents"></div></div>
+  <div class="panel" id="p-ents"><div id="entx"></div><div class="chips" id="chips"></div><div id="ents"></div></div>
   <div class="panel" id="p-graph"><canvas id="cv"></canvas>
    <div class="gbar" id="gbar"></div><aside class="gside card" id="gside" hidden></aside>
    <div class="legend"><span>клик — карточка узла · двойной клик — фокус на окружении · колесо — масштаб · перетаскивание — сдвиг</span></div></div>
@@ -1974,7 +2004,7 @@ label.f input{height:36px}
 <script>
 const PLAT="__PLAT__",PAGE_T="__TOKEN__",$=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const TY={email:"#e8a07a",phone:"#7bd88f",domain:"#8fb8f0",ip:"#f0c674",account:"#f08a8a",file:"#8a8a8a",src:"#f2f2f2"};
+const TY={email:"#e8a07a",phone:"#7bd88f",domain:"#8fb8f0",ip:"#f0c674",account:"#f08a8a",file:"#8a8a8a",person:"#c9a8f0",org:"#7fd6d0",address:"#d6c27f",wallet:"#f0a35e",iban:"#a8c96b",hash:"#9aa4b2",imei:"#b0b0d8",plate:"#e0e0e0",src:"#f2f2f2"};
 const IC={file:'<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
  tag:'<path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8.5 8.5-9 9z"/><circle cx="8.5" cy="8.5" r="1.5"/>',
  graph:'<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="9" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.4 6.6l7.2 1.8M6.8 8.4l1.5 7.2M16.3 10.9l-5.4 5.4"/>',
@@ -2000,7 +2030,7 @@ const ico=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${IC[n]||""}
 function icons(root){(root||document).querySelectorAll("svg[data-i]").forEach(v=>{v.setAttribute("viewBox","0 0 24 24");v.setAttribute("aria-hidden","true");v.innerHTML=IC[v.dataset.i]||"";v.removeAttribute("data-i")})}
 icons();
 const CASE_TABS=["src","ents","graph","chain","time","audit"];
-const TL={email:"Email",phone:"Телефон",domain:"Домен",ip:"IP",account:"Аккаунт",file:"Файл"};
+const TL={email:"Email",phone:"Телефон",domain:"Домен",ip:"IP",account:"Аккаунт",file:"Файл",person:"Человек",org:"Организация",address:"Адрес",wallet:"Кошелёк",iban:"Счёт IBAN",hash:"Хэш файла",imei:"IMEI",plate:"Госномер"};
 let T=PAGE_T,ME=null,STARTED=false;
 let cases=[],cur=null,st=null,tab="src",ef="all",eq="";
 const host=u=>{try{return new URL(u).hostname.replace(/^www\./,"")}catch(e){return u}};
@@ -2077,7 +2107,7 @@ function renderSrc(){const P=$("#p-src"),S=st.sources;
   <label class="field">${ico("search")}<input id="sq" placeholder="Адрес, заголовок или хэш" value="${esc(SQ)}" aria-label="Фильтр источников"></label></div>
   <table class="srcs ${SENTER?"enter":""}"><colgroup><col><col style="width:118px"><col style="width:160px" class="c-sha"><col style="width:96px"></colgroup>
   <thead><tr><th>Источник</th><th>Статус</th><th class="c-sha">SHA-256</th><th>Надёжность</th></tr></thead><tbody>${L.map((s,k)=>`<tr data-sid="${s.id}" class="${s.id===SEL?"on":""}${fresh.has(s.id)?" new":""}" style="--i:${Math.min(k,14)}" tabindex="0">
-  <td><div class="ti">${esc(srcTitle(s))}${s.kind==="tool"?'<span class="kind">инструмент</span>':""}${s.monitor?'<span class="kind">мониторинг</span>':""}</div><div class="u">${esc(s.kind==="tool"?(s.fetched||""):s.url)}</div></td>
+  <td><div class="ti">${esc(srcTitle(s))}${s.kind==="tool"?'<span class="kind">инструмент</span>':""}${s.monitor?'<span class="kind">мониторинг</span>':""}${s.copy_of?`<span class="kind" title="Копия текста источника #${s.copy_of}">копия #${s.copy_of}</span>`:""}${markBadge("source",s.id)}</div><div class="u">${esc(s.kind==="tool"?(s.fetched||""):s.url)}</div></td>
   <td><span class="st ${stCls(s)}"><i></i>${esc(stTxt(s))}</span></td>
   <td class="sh c-sha">${s.sha256?esc(s.sha256.slice(0,8)+"…"+s.sha256.slice(-8)):"—"}</td><td class="c-rel">${relBars(s.reliability||0)}</td></tr>`).join("")||'<tr><td colspan="4" style="text-align:center;color:var(--mu);padding:28px">Ничего не найдено</td></tr>'}</tbody></table></div>
   <section class="det" id="det">${detail(S.find(s=>s.id===SEL))}</section>`;
@@ -2097,6 +2127,8 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
    ${(s.att||[]).filter(a=>a.kind!=="screenshot").map(a=>`<dt>${a.kind==="witness"?"Свидетель":"PDF"}</dt><dd>${esc(a.note||a.kind)}</dd>`).join("")}
   </dl></div>
   ${ents.length?`<div class="dsec"><div class="cap" style="padding:0 0 6px">Найдено в источнике</div>${ents.map(e=>`<span class="tagx" title="${esc(e.value)}"><em>${esc(TL[e.type]||e.type)}</em>${esc(e.value)}</span>`).join("")}</div>`:""}
+  ${s.copy_of?`<div class="dsec"><div class="flag warn">Текст почти совпадает с источником #${s.copy_of} (сходство ${s.copy_sim}%). Для достоверности они считаются одним источником.</div></div>`:""}
+  <div class="dsec"><div class="cap" style="padding:0 0 6px">Метка</div>${markBar("source",s.id)}</div>
   <div class="dsec"><div class="cap" style="padding:0 0 6px">Надёжность источника</div>
    <div class="seg" data-id="${s.id}">${[1,2,3,4,5].map(n=>`<button data-r="${n}" class="${n<=s.reliability?"on":""}" aria-label="Надёжность ${n}">${n}</button>`).join("")}</div>
    <input class="note" data-id="${s.id}" placeholder="Заметка к источнику" value="${esc(s.note)}" aria-label="Заметка"></div>
@@ -2137,13 +2169,15 @@ $("#p-src").onclick=async e=>{
  else if(b.classList.contains("sha")&&b.dataset.c){navigator.clipboard&&navigator.clipboard.writeText(b.dataset.c);toast("SHA-256 скопирован","ok")}};
 $("#p-src").onchange=async e=>{if(e.target.classList.contains("note")){await api("note",{id:e.target.dataset.id,note:e.target.value});toast("Заметка сохранена","ok");refresh()}};
 
-function renderEnts(){const types=[...new Set(st.entities.map(e=>e.type))];
+function renderEnts(){const types=[...new Set(st.entities.map(e=>e.type))];renderEntExtras();
+ const mcount=k=>(st.marks||[]).filter(m=>m.kind==="entity"&&m.status===k).length;
  $("#chips").innerHTML=["all",...types].map(t=>`<span class="fc ${ef===t?"on":""}" data-t="${t}">${t==="all"?"Все":TL[t]||t} ${t==="all"?st.entities.length:st.entities.filter(e=>e.type===t).length}</span>`).join("")+
+ Object.entries(MKL).map(([k,v])=>mcount(k)?`<span class="fc ${ef==="m:"+k?"on":""}" data-t="m:${k}">${v} ${mcount(k)}</span>`:"").join("")+
  '<input id="eq" placeholder="Поиск сущности" aria-label="Поиск сущности" value="'+esc(eq)+'">';
- const L=st.entities.filter(e=>(ef==="all"||e.type===ef)&&e.value.toLowerCase().includes(eq)).sort((a,b)=>b.conf-a.conf);
+ const L=st.entities.filter(e=>(ef==="all"||e.type===ef||(ef.startsWith("m:")&&(markOf("entity",e.id)||{}).status===ef.slice(2)))&&e.value.toLowerCase().includes(eq)).sort((a,b)=>b.conf-a.conf);
  $("#ents").innerHTML=L.map((e,i)=>{const g=e.conf>=75?"var(--ok)":e.conf>=45?"var(--warn)":"var(--bad)";
  return `<div class="ent" data-id="${e.id}" style="--i:${Math.min(i,25)}"><span class="dot" style="background:${TY[e.type]}"></span><span style="color:var(--mu)">${TL[e.type]||e.type}</span>
- <span class="ev" title="${esc(e.value)}">${(e.other||[]).length?`<span class="badge" title="Также в кейсах: ${esc(e.other.join(", "))}">ещё в ${e.other.length}</span> `:""}${esc(e.value)}</span><div class="bar"><i data-w="${e.conf}" style="background:${g}"></i></div><b>${e.conf}%</b><span style="color:var(--mu)">${e.src.length} ист.</span></div>`}).join("")||`<div class="empty">${st.entities.length?"Ничего не найдено":"<b>Сущностей пока нет</b>Email, телефоны, домены, IP и аккаунты появятся здесь после архивации страниц."}</div>`;
+ <span class="ev" title="${esc(e.value)}">${(e.other||[]).length?`<span class="badge" title="Также в кейсах: ${esc(e.other.join(", "))}">ещё в ${e.other.length}</span> `:""}${esc(e.value)} ${markBadge("entity",e.id)}</span><div class="bar"><i data-w="${e.conf}" style="background:${g}"></i></div><b>${e.conf}%</b><span style="color:var(--mu)">${e.src.length} ист.</span></div>`}).join("")||`<div class="empty">${st.entities.length?"Ничего не найдено":"<b>Сущностей пока нет</b>Email, телефоны, домены, IP и аккаунты появятся здесь после архивации страниц."}</div>`;
  requestAnimationFrame(()=>requestAnimationFrame(()=>$$(".bar i").forEach(b=>b.style.width=b.dataset.w+"%")));
  const q=$("#eq");if(q)q.oninput=()=>{eq=q.value.toLowerCase();const p=q.selectionStart;renderEnts();const n=$("#eq");n.focus();n.setSelectionRange(p,p)}}
 $("#chips").onclick=e=>{const c=e.target.closest(".fc");if(c){ef=c.dataset.t;renderEnts()}};
@@ -2169,7 +2203,7 @@ function buildGraph(){if(!st)return;const old=new Map(G.nodes.map(n=>[n.id,n])),
  const c0=G.nodes.length?null:{x:(W||800)/2,y:(H||500)/2},spread=Math.max(240,Math.sqrt(st.entities.length+st.sources.length)*40);
  const mk=(id,t,l,ref)=>{const o=old.get(id),base=c0||{x:(W/2-G.view.x)/G.view.k,y:(H/2-G.view.y)/G.view.k};
   const n=o?Object.assign(o,{t,l,ref}):{id,t,l,ref,x:base.x+(Math.random()-.5)*spread,y:base.y+(Math.random()-.5)*spread,vx:0,vy:0,age:0};idx.set(id,n);return n};
- let E=[...st.entities].filter(e=>!G.hide.has(e.type)&&!G.hidden.has("e"+e.id)&&(!G.min2||e.src.length>1)&&(!ego||ego.has("e"+e.id))&&(!okSrc||e.src.some(i=>okSrc.has(i))));
+ let E=[...st.entities].filter(e=>!G.hide.has(e.type)&&!G.hidden.has("e"+e.id)&&(!G.min2||e.src.length>1)&&(!ego||ego.has("e"+e.id))&&(!okSrc||e.src.some(i=>okSrc.has(i)))&&(G.showDropped||(markOf("entity",e.id)||{}).status!=="discarded"));
  E.sort((a,b)=>b.src.length-a.src.length||b.conf-a.conf);G.total=E.length;if(G.cap&&!ego)E=E.slice(0,G.cap);
  const used=new Set(E.flatMap(e=>e.src));
  const nodes=st.sources.filter(s=>(!ego||ego.has("s"+s.id))&&!G.hidden.has("s"+s.id)&&(!okSrc||okSrc.has(s.id))&&(used.has(s.id)||!E.length||!G.min2)).map(s=>mk("s"+s.id,"src",host(s.url)+" #"+s.id,s)),edges=[];
@@ -2248,6 +2282,7 @@ function graphBar(){const el=$("#gbar");if(!el||!st)return;const types=[...new S
   <button class="fc ${G.min2?"on":""}" data-g2="1" title="Только сущности, которые нашлись в двух и более источниках">2+ источника</button></div>
   <span class="gcnt">${G.focus?"Фокус: окружение одного узла":G.total>shown?`Показано ${shown} из ${G.total}`:`${shown} сущностей`}</span>
   ${G.focus?`<button class="ghost" data-gx="focus">Выйти из фокуса</button>`:""}
+  ${(st.marks||[]).some(m=>m.kind==="entity"&&m.status==="discarded")?`<button class="ghost" data-gx="dropped">${G.showDropped?"Скрыть отброшенные":"Показать отброшенные"}</button>`:""}
   ${G.hidden.size?`<button class="ghost" data-gx="unhide">Вернуть скрытые (${G.hidden.size})</button>`:""}
   ${!G.focus&&G.total>200?`<button class="ghost" data-gx="all">${G.cap?"Показать все":"Только 200 главных"}</button>`:""}
   <button class="ghost" data-gx="fit">По размеру</button>
@@ -2261,7 +2296,8 @@ $("#gbar").onclick=e=>{const b=e.target.closest("button");if(!b)return;
  else if(b.dataset.gx==="all"){G.cap=G.cap?0:200;G.fit=true;buildGraph()}
  else if(b.dataset.gx==="focus")graphFocus(G.focus);
  else if(b.dataset.gx==="unhide"){G.hidden.clear();buildGraph()}
- else if(b.dataset.gx==="play")graphPlay()};
+ else if(b.dataset.gx==="play")graphPlay()
+ else if(b.dataset.gx==="dropped"){G.showDropped=!G.showDropped;buildGraph()}};
 $("#gbar").oninput=e=>{if(e.target.id!=="gtr")return;const sp=graphSpan();if(!sp)return;const v=+e.target.value;
  G.until=v>=1000?null:sp[0]+(sp[1]-sp[0])*v/1000;G.noBar=true;buildGraph();G.noBar=false};
 $("#gbar").onkeydown=e=>{if(e.target.id!=="gsearch"||e.key!=="Enter")return;const q=e.target.value.trim().toLowerCase();G.q=e.target.value;if(!q)return;
@@ -2309,7 +2345,9 @@ const PIVOTS={
  ip:["ip_radar","ip_info","internetdb","greynoise","passive_dns","asn","reputation","reverse_dns","reverse_ip"],
  email:["email_profile","email_gravatar","email_pgp","email_github","email_to_username","email_provider","email_disposable","leaks","email_dorks","reputation"],
  phone:["phone_profile","phone_messengers","phone_dorks","phone_spam","phone_formats","phone_time"],
- account:["username","github","telegram","telegram_profile","steam","keybase","gravatar_user"]};
+ account:["username","github","telegram","telegram_profile","steam","keybase","gravatar_user"],
+ person:["name_variants","name_translit","username_gen","wikidata"],org:["lei","wikidata","cert_org"],
+ wallet:["crypto","crypto_alt"],hash:["hashlookup"],imei:["imei"]};
 function pivotMenu(n,x,y){
  if(n.t==="src"){const s=st.sources.find(s=>"s"+s.id===n.id);if(s&&s.snapshot)window.open("/snapshot/"+encodeURIComponent(s.snapshot)+"?t="+T,"_blank");return}
  const e=st.entities.find(e=>"e"+e.id===n.id);if(!e)return;
@@ -2891,13 +2929,14 @@ async function openDossier(id){if(!cur)return;let d;try{d=await api(`dossier?cas
   ${d.related.length?sec("Связанные сущности (общие источники)",d.related.map(r=>`<span class="tag" style="cursor:pointer" data-rid="${r.id}">${esc(TL[r.type]||r.type)}: ${esc(r.value)} ×${r.shared}</span>`).join("")):""}
   ${d.timeline.length?sec("Хронология",d.timeline.map(t=>`<div class="kv"><b style="font-family:Consolas,monospace">${esc(t.date)}</b><span>${esc(t.label)} <span class="mu">#${t.source}</span></span></div>`).join("")):""}`);
  let q=e.value,list=PIVOTS[e.type]||[];if(e.type==="account"){q=e.value.split(":")[1];list=["username","github","telegram"]}
+ b.querySelector("#dtools").insertAdjacentHTML("beforebegin",entityExtras(id));
  b.querySelector("#dtools").innerHTML=`<button class="btn" data-chain="1">В цепочку</button>`+list.map(id=>{const t=TOOLS.find(t=>t.id===id);return t?`<button class="ghost" data-tid="${id}">${esc(t.tn)}</button>`:""}).join("");
- b.onclick=ev=>{if(ev.target.closest("[data-chain]")){closeModal();chainFrom({kind:"entity",ref:id,title:`${TL[e.type]||e.type}: ${e.value}`});return}
+ b.onclick=async ev=>{if(await entityExtrasClick(ev,id))return;if(ev.target.closest("[data-chain]")){closeModal();chainFrom({kind:"entity",ref:id,title:`${TL[e.type]||e.type}: ${e.value}`});return}
   const t=ev.target.closest("[data-tid]");if(t){runPivot(t.dataset.tid,q,e);closeModal();return}
   const r=ev.target.closest("[data-rid]");if(r)openDossier(+r.dataset.rid)}}
 
 /* =================== ЦЕПОЧКА РАССЛЕДОВАНИЯ: что нашли → где → к чему привело =================== */
-const CK={entity:"Находка",source:"Источник",tool:"Инструмент",note:"Заметка",conclusion:"Вывод"};
+const CK={entity:"Находка",source:"Источник",tool:"Инструмент",note:"Заметка",reasoning:"Рассуждение",conclusion:"Вывод"};
 let CHAIN=[],CHAIN_CASE=null,CHAIN_CUR=null;
 async function loadChain(){if(!cur)return;CHAIN=await api("chain?case="+cur.id);CHAIN_CASE=cur.id;
  if(!CHAIN.some(s=>s.id===CHAIN_CUR))CHAIN_CUR=CHAIN.length?CHAIN[CHAIN.length-1].id:null;renderChain();
@@ -2916,8 +2955,12 @@ function renderChain(){const P=$("#p-chain");if(!P)return;if(!cur){P.innerHTML="
  P.innerHTML=`<div class="chbar"><div><b>Цепочка расследования</b><div class="hint">Путь от находки к находке: что нашли, где и к чему это привело. Когда вы запускаете инструмент из карточки на графе, шаг добавляется сам.</div></div>
   <button class="btn" id="chadd">Добавить шаг</button></div>
   ${roots.length?`<div class="ctree">${roots.map(node).join("")}</div>`
-   :`<div class="empty"><b>Цепочка пуста</b>Начните с первой находки: «Добавить шаг», кнопка «В цепочку» в карточке графа или у источника.</div>`}`}
+   :`<div class="empty"><b>Цепочка пуста</b>Начните с первой находки: «Добавить шаг», кнопка «В цепочку» в карточке графа или у источника.</div>`}
+  ${(()=>{const d=(st.marks||[]).filter(m=>m.status==="discarded");if(!d.length)return"";
+   return `<div class="chdrop"><div class="cap" style="padding:0 0 6px">Отброшенные зацепки · ${d.length}</div>${d.map(m=>{const x=m.kind==="entity"?st.entities.find(e=>e.id===m.ref_id):st.sources.find(s=>s.id===m.ref_id);
+    return `<div class="sug"><span><b>${esc(x?(x.value||srcTitle(x)):"#"+m.ref_id)}</b> — ${esc(m.reason||"причина не указана")}</span><button class="ghost" data-undrop="${m.kind}:${m.ref_id}">Вернуть</button></div>`}).join("")}</div>`})()}`}
 $("#p-chain").onclick=async e=>{if(e.target.id==="chadd")return chainModal({parent:CHAIN_CUR});
+ const ud=e.target.closest("[data-undrop]");if(ud){const[k,i]=ud.dataset.undrop.split(":");await api("mark",{case:cur.id,kind:k,id:+i,status:""});await refresh();renderChain();return}
  const card=e.target.closest("[data-cid]");if(!card)return;const s=CHAIN.find(x=>x.id===+card.dataset.cid);if(!s)return;
  CHAIN_CUR=s.id;$$("#p-chain .ccard.cur").forEach(c=>c.classList.remove("cur"));card.classList.add("cur");
  const b=e.target.closest("[data-ca]");if(!b)return;const a=b.dataset.ca;
@@ -3000,6 +3043,54 @@ async function openContradictions(){if(!cur)return toast("Сначала выб�
   :'<div class="empty" style="padding:30px"><b>Противоречий не найдено</b>Чтобы проверка работала, сохраните в кейс WHOIS, RDAP или «Хронологию домена» и профили аккаунтов.</div>'}`);
  b.onclick=e=>{const s_=e.target.closest("[data-cs]");if(s_){closeModal();SEL=+s_.dataset.cs;setTab("src");return}
   const c=e.target.closest("[data-cc]");if(c){const x=r[+c.dataset.cc];closeModal();chainFrom({kind:"conclusion",title:x["Что не сходится"].slice(0,290),note:x["Пояснение"]})}}}
+
+/* =================== 3.5: МЕТКИ, СЛИЯНИЕ, «ЧТО ПРОВЕРИТЬ ДАЛЬШЕ» =================== */
+const MKL={reviewed:"Проверено",important:"Важно",discarded:"Отброшено"};
+const markOf=(kind,id)=>st&&(st.marks||[]).find(m=>m.kind===kind&&m.ref_id===id);
+const markBadge=(kind,id)=>{const m=markOf(kind,id);return m?`<span class="mk mk-${m.status}" title="${esc(m.reason||"")}">${MKL[m.status]}</span>`:""};
+const markBar=(kind,id)=>{const m=markOf(kind,id);return `<div class="mkbar" data-mkind="${kind}" data-mid="${id}">${Object.entries(MKL).map(([k,v])=>
+ `<button class="ghost ${m&&m.status===k?"on":""}" data-mk="${k}">${v}</button>`).join("")}</div>${m&&m.reason?`<div class="pmsg">Причина: ${esc(m.reason)}</div>`:""}`};
+async function setMark(kind,id,status){const m=markOf(kind,id);if(m&&m.status===status)status="";let reason="";
+ if(status==="discarded"){reason=prompt("Почему отбрасываете эту зацепку? Причина попадёт в отчёт.","");if(reason===null)return}
+ try{await api("mark",{case:cur.id,kind,id,status,reason});await refresh();toast(status?`Метка: ${MKL[status]}`:"Метка снята","ok")}catch(x){toast(x.message,"bad")}}
+document.addEventListener("click",e=>{const b=e.target.closest("[data-mk]");if(!b)return;const bar=b.closest(".mkbar");if(!bar)return;e.stopPropagation();
+ setMark(bar.dataset.mkind,+bar.dataset.mid,b.dataset.mk).then(()=>{const mb=document.querySelector(".modal [data-mkbox]");if(mb)mb.innerHTML=markBar(bar.dataset.mkind,+bar.dataset.mid)})},true);
+function normKey(e){let v=e.value.toLowerCase().trim();
+ if(e.type==="email"){let[l,d]=v.split("@");l=l.split("+")[0];if(d==="googlemail.com")d="gmail.com";if(d==="gmail.com")l=l.replace(/\./g,"");return l+"@"+d}
+ if(e.type==="phone")return v.replace(/\D/g,"").slice(-10);
+ if(e.type==="domain")return v.replace(/^www\./,"");
+ if(e.type==="person"||e.type==="org")return v.replace(/[«»"'.,]/g,"").replace(/\s+/g," ").split(" ").sort().join(" ");
+ if(e.type==="account")return v.split(":").pop();
+ return v}
+function mergeSuggestions(){const g={};for(const e of st.entities){const k=e.type+"|"+normKey(e);(g[k]||(g[k]=[])).push(e)}return Object.values(g).filter(x=>x.length>1)}
+const TW={email:3,phone:3,person:3,account:2,org:2,wallet:3,iban:3,domain:1,ip:1,address:1,hash:2,imei:2,plate:2,file:0};
+function nextLeads(){const inChain=new Set((CHAIN_CASE===cur.id?CHAIN:[]).filter(s=>s.kind==="entity").map(s=>+s.ref));
+ return st.entities.map(e=>{const m=markOf("entity",e.id);if(m&&m.status!=="important")return null;const why=[];let sc=TW[e.type]||1;
+  if(m&&m.status==="important"){sc+=6;why.push("отмечено как важное")}
+  if(e.src.length>1){sc+=3+e.src.length;why.push(`в ${e.src.length} источниках`)}
+  if((e.other||[]).length){sc+=5;why.push(`ещё в кейсах: ${e.other.join(", ")}`)}
+  if(inChain.has(e.id)){sc-=6}else why.push("ещё не в цепочке");
+  return{e,sc,why}}).filter(Boolean).sort((a,b)=>b.sc-a.sc).slice(0,8)}
+function renderEntExtras(){const box=$("#entx");if(!box||!st)return;const nl=nextLeads(),ms=mergeSuggestions();
+ const drop=(st.marks||[]).filter(m=>m.kind==="entity"&&m.status==="discarded").length;
+ box.innerHTML=(nl.length?`<div class="xbox"><div class="cap" style="padding:0 0 6px">Что проверить дальше</div>${nl.map(x=>`<button class="lead" data-lead="${x.e.id}">
+   <i style="background:${TY[x.e.type]}"></i><b>${esc(x.e.value)}</b><span class="mu">${esc(x.why.join(" · "))}</span></button>`).join("")}</div>`:"")+
+  (ms.length?`<div class="xbox"><div class="cap" style="padding:0 0 6px">Похоже на одно и то же · ${ms.length}</div>${ms.slice(0,8).map(g=>`<div class="sug"><span>${g.map(e=>esc(e.value)).join(" = ")}</span>
+   <button class="ghost" data-mg="${g.map(e=>e.id).join(",")}">Объединить</button></div>`).join("")}</div>`:"")+
+  (drop?`<div class="pmsg">Отброшено зацепок: ${drop}. Они видны в фильтре «Отброшено» и во вкладке «Цепочка».</div>`:"")}
+$("#entx").onclick=async e=>{const l=e.target.closest("[data-lead]");if(l)return openDossier(+l.dataset.lead);
+ const g=e.target.closest("[data-mg]");if(g){const ids=g.dataset.mg.split(",").map(Number);
+  if(!confirm("Объединить эти записи в одну сущность? Это попадёт в журнал аудита, отменить можно в досье («Разделить»)."))return;
+  try{for(const o of ids.slice(1))await api("merge",{case:cur.id,keep:ids[0],other:o});await refresh();toast("Объединено","ok")}catch(x){toast(x.message,"bad")}}};
+function entityExtras(id){const e=st.entities.find(x=>x.id===id);if(!e)return"";const al=(st.merges||[]).filter(m=>m.kept_id===id);
+ const same=st.entities.filter(x=>x.type===e.type&&x.id!==id);
+ return `<div class="dx"><div class="cap" style="padding:0 0 6px">Метка</div><div data-mkbox>${markBar("entity",id)}</div>
+  ${al.length?`<div class="cap" style="padding:10px 0 6px">Также записывалось как</div>${al.map(m=>`<div class="sug"><span>${esc(m.merged_value)}</span><button class="ghost" data-split="${m.id}">Разделить</button></div>`).join("")}`:""}
+  ${same.length?`<div class="row" style="margin-top:10px"><select id="mgsel" style="max-width:360px"><option value="">Объединить с такой же сущностью…</option>${same.slice(0,300).map(x=>`<option value="${x.id}">${esc(x.value)}</option>`).join("")}</select>
+   <button class="ghost" data-domerge="${id}">Объединить</button></div>`:""}</div>`}
+async function entityExtrasClick(ev,id){const sp=ev.target.closest("[data-split]");if(sp){await api("split",{id:+sp.dataset.split});closeModal();await refresh();toast("Снова две отдельные сущности","ok");return true}
+ const dm=ev.target.closest("[data-domerge]");if(dm){const o=+document.querySelector("#mgsel").value;if(!o)return true;
+  await api("merge",{case:cur.id,keep:id,other:o});closeModal();await refresh();toast("Объединено","ok");return true}return false}
 
 /* =================== ПЕРЕСЕЧЕНИЯ КЕЙСОВ =================== */
 async function openIntersections(){const all=await api("intersections");
