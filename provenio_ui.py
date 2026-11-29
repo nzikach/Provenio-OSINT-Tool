@@ -530,6 +530,29 @@ def update_run():
     return {"portable": dst}
 
 
+# ----------------------------------------------------------------- 3.8: проверка происхождения при запуске
+def boot_info():
+    """Настоящие проверки для экрана запуска: цепочка журнала, хэши последних снимков, якоря, шифрование, участники."""
+    with LOCK:
+        ok, _ = S.verify_audit()
+        n_audit = S.db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
+        head = (S.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone() or [""])[0]
+        rows = S.db.execute("SELECT snapshot, sha256 FROM sources WHERE snapshot<>? ORDER BY id DESC LIMIT 200", ("",)).fetchall()
+        n_src = S.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
+        n_ent = S.db.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+        n_case = S.db.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
+    good = 0
+    for snap, sha in rows:
+        data = S.snapshot_bytes({"snapshot": snap})
+        good += data is not None and P.sha256_bytes(data) == sha
+    anchors = S.anchors()
+    guests = [x["user"] for x in SESSIONS.values() if x.get("guest")]
+    return {"version": P.APP_VERSION, "audit_ok": ok, "audit_count": n_audit, "audit_head": head, "snap_ok": good,
+            "snap_checked": len(rows), "sources": n_src, "entities": n_ent, "cases": n_case, "anchors": len(anchors),
+            "anchors_confirmed": sum(1 for a in anchors if a["status"] == "confirmed"), "vault": VT.enabled(),
+            "tools": len(TL.TOOLS), "langs": available_langs(), "collab": bool(COLLAB["srv"]), "guests": guests}
+
+
 # ----------------------------------------------------------------- 3.7: учебный кейс
 DEMO_PAGES = [
     ("https://primer-group.example/about", "ООО «Пример Групп» — о компании", "2019-05-14",
@@ -1341,6 +1364,8 @@ def api(path, q, body):
         return sec_api(path, body)
     if path == "demo_case":
         return demo_case()
+    if path == "boot":
+        return boot_info()
     if path == "vault":
         return vault_api(body)
     if path == "backup":
@@ -2263,6 +2288,40 @@ body.gentle .nogentle img,body.gentle .auth img{filter:none}
 .rvw{margin-top:6px}.rvbanner{position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:80;background:var(--warn);color:#111;font-size:12px;font-weight:600;padding:3px 14px;border-radius:0 0 8px 8px;text-align:center;max-width:90vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 body.reviewer #p-tools,body.reviewer .tab[data-t="tools"],body.reviewer #ssave,body.reviewer .capture{display:none}
 body.guest .hostonly{display:none!important}
+/* ================= 3.8: консольный стиль (тёмная тема) и пульт ================= */
+html.console .cap,html.console .stat .lbl,html.console .sec>b,html.console th,html.console .pp h4,html.console .k{font-family:Bahnschrift,var(--font);letter-spacing:.2em;text-transform:uppercase;font-size:10.5px;font-weight:600}
+html.console .stat b{font-family:Bahnschrift,var(--font);font-weight:600}
+html.console .stat .lbl{letter-spacing:.1em}
+html.console .stats,html.console .card,html.console .modal,html.console #p-graph,html.console .det,html.console .pp,html.console .tcard{
+ background-image:linear-gradient(var(--tx),var(--tx)),linear-gradient(var(--tx),var(--tx)),linear-gradient(var(--tx),var(--tx)),linear-gradient(var(--tx),var(--tx)),
+  linear-gradient(var(--tx),var(--tx)),linear-gradient(var(--tx),var(--tx)),linear-gradient(var(--tx),var(--tx)),linear-gradient(var(--tx),var(--tx));
+ background-repeat:no-repeat;background-size:12px 1.5px,1.5px 12px,12px 1.5px,1.5px 12px,12px 1.5px,1.5px 12px,12px 1.5px,1.5px 12px;
+ background-position:0 0,0 0,100% 0,100% 0,0 100%,0 100%,100% 100%,100% 100%}
+html.console body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:400;background:repeating-linear-gradient(0deg,rgba(0,0,0,.09) 0 1px,transparent 1px 3px)}
+body.assemble aside,body.assemble header,body.assemble .casehead,body.assemble .panel.on{animation:frameIn .55s var(--ease) both}
+body.assemble header{animation-delay:.08s}body.assemble .casehead{animation-delay:.16s}body.assemble .panel.on{animation-delay:.26s}
+@keyframes frameIn{from{clip-path:inset(0 100% 100% 0);opacity:.2}to{clip-path:inset(0 0 0 0);opacity:1}}
+#boot{position:fixed;inset:0;z-index:500;background:var(--bg);cursor:pointer;transition:opacity .45s var(--ease)}#boot canvas{width:100%;height:100%;display:block}
+#boot .skip{position:absolute;right:20px;bottom:16px;font:600 10.5px Bahnschrift,var(--font);letter-spacing:.2em;color:var(--mu2)}
+.pult{display:grid;grid-template-columns:1.6fr 1fr .85fr;gap:14px}
+.pp{border:1px solid var(--line);border-radius:var(--r);background-color:var(--surface);padding:14px 16px;min-height:0}
+.pp h4{font-size:11px;color:var(--mu);font-weight:600;margin-bottom:12px}
+.pp-sonar{grid-row:span 1}.pson{display:grid;grid-template-columns:minmax(240px,1fr) 165px;gap:14px;align-items:center}
+#pcv{width:100%;aspect-ratio:1;display:block;cursor:crosshair}
+.pcl div{display:grid;grid-template-columns:52px 1fr;gap:6px;font-size:12px;padding:5px 0;border-top:1px solid var(--line);cursor:pointer}
+.pcl div span:first-child{color:var(--mu);font:600 10px Bahnschrift,var(--font);letter-spacing:.14em;padding-top:2px}.pcl div span:last-child{font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pcl div.hot span:last-child{color:var(--ac);font-weight:600}
+.plog{display:flex;flex-direction:column;gap:9px;max-height:360px;overflow:auto}
+.plog div{font:12px/1.4 var(--mono)}.plog b{display:block;font-weight:400;color:var(--mu);font-size:11px}
+.pblocks{display:flex;align-items:center;margin:4px 0 8px}.pblocks i{width:18px;height:12px;border:1px solid var(--line2);display:grid;place-items:center}
+.pblocks i::after{content:"";width:12px;height:6px;background:var(--mu2)}.pblocks i.last::after{background:var(--ac)}.pblocks s{width:7px;height:1px;background:var(--line2)}
+.pint{font:12px/1.5 var(--mono);color:var(--mu)}.pint b{color:var(--tx);font-weight:600}.pint .bad{color:var(--bad)}
+.ppl{display:flex;flex-direction:column;gap:8px}.ppl div{display:flex;align-items:center;gap:10px;font-size:13px}
+.ppl i{width:26px;height:26px;border-radius:50%;border:1.5px solid var(--pc,var(--tx));display:grid;place-items:center;font:600 11.5px Bahnschrift,var(--font);font-style:normal}
+.ppl small{display:block;color:var(--mu);font-size:11px}
+.pp-time{grid-column:1/-1}#ptl{width:100%;height:96px;display:block}
+@media (max-width:1100px){.pult{grid-template-columns:1fr}.pson{grid-template-columns:1fr}}
+
 .toast.undo{display:flex;align-items:center;gap:12px}
 .tring{position:fixed;z-index:120;border:2px solid var(--ac);border-radius:10px;box-shadow:0 0 0 9999px rgba(0,0,0,.45);pointer-events:none;transition:all .2s var(--ease)}
 .tcard{position:fixed;z-index:121;padding:14px 16px;display:flex;flex-direction:column;gap:6px;animation:rise .2s var(--ease)}.toast.undo button{pointer-events:auto}
@@ -2549,6 +2608,7 @@ html[dir=rtl] .modal,html[dir=rtl] .card{text-align:start}
  <div class="navwrap" id="nav">
   <span id="ink"></span>
   <nav class="navg"><div class="cap">Кейс</div>
+   <button class="tab" data-t="pult"><svg class="i" data-i="target"></svg>Пульт</button>
    <button class="tab on" data-t="src"><svg class="i" data-i="file"></svg>Источники<span class="c" id="c-src"></span></button>
    <button class="tab" data-t="ents"><svg class="i" data-i="tag"></svg>Сущности<span class="c" id="c-ents"></span></button>
    <button class="tab" data-t="graph"><svg class="i" data-i="graph"></svg>Граф связей</button>
@@ -2616,6 +2676,11 @@ html[dir=rtl] .modal,html[dir=rtl] .card{text-align:start}
    <div class="tgrid" id="tgrid"></div>
   </div>
   <div class="panel" id="p-audit"><div class="tl" id="tl"></div></div>
+  <div class="panel" id="p-pult"><div class="pult">
+   <section class="pp pp-sonar"><h4>Сонар связей</h4><div class="pson"><canvas id="pcv"></canvas><div class="pcl" id="pcl"></div></div></section>
+   <section class="pp pp-log"><h4>Протокол</h4><div id="plog" class="plog"></div></section>
+   <section class="pp pp-int"><h4>Целостность</h4><div id="pint"></div><h4 style="margin-top:18px">Участники</h4><div id="ppl" class="ppl"></div></section>
+   <section class="pp pp-time"><h4>Хронология</h4><canvas id="ptl"></canvas></section></div></div>
   <div class="panel" id="p-labs"></div>
   <div class="panel" id="p-ct"></div>
   <div class="panel" id="p-globe"><canvas id="gcv"></canvas>
@@ -2712,6 +2777,8 @@ const GC={};
 const TY0={...TY},TYCVD={email:"#E69F00",phone:"#009E73",domain:"#56B4E9",ip:"#F0E442",account:"#D55E00",file:"#999999",person:"#CC79A7",
  org:"#0072B2",address:"#E69F00",wallet:"#D55E00",iban:"#009E73",hash:"#999999",imei:"#CC79A7",plate:"#56B4E9"};
 function themeColors(){Object.assign(TY,document.documentElement.dataset.cvd==="1"?TYCVD:TY0);
+ {const h=getComputedStyle(document.documentElement).getPropertyValue("--bg").trim(),m=h.match(/^#?([0-9a-f]{6})$/i);
+  const L=m?(parseInt(m[1].slice(0,2),16)*.3+parseInt(m[1].slice(2,4),16)*.59+parseInt(m[1].slice(4,6),16)*.11)/255:0;document.documentElement.classList.toggle("console",L<.5)}
  const cs=getComputedStyle(document.documentElement),g=k=>cs.getPropertyValue(k).trim();
  Object.assign(GC,{edge:g("--g-edge"),edged:g("--g-edge-d"),edgeh:g("--g-edge-h"),lab:g("--g-lab"),labh:g("--g-lab-h"),ring:g("--g-ring")});
  TY.src=g("--tx")||"#f2f2f2";TY.plate=document.documentElement.dataset.theme==="light"||(document.documentElement.dataset.theme==="system"&&matchMedia("(prefers-color-scheme: light)").matches)?"#7a7a7a":"#e0e0e0";
@@ -2747,7 +2814,7 @@ const IC={file:'<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h1
 const ico=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${IC[n]||""}</svg>`;
 function icons(root){(root||document).querySelectorAll("svg[data-i]").forEach(v=>{v.setAttribute("viewBox","0 0 24 24");v.setAttribute("aria-hidden","true");v.innerHTML=IC[v.dataset.i]||"";v.removeAttribute("data-i")})}
 icons();
-const CASE_TABS=["src","ents","graph","chain","time","audit"];
+const CASE_TABS=["pult","src","ents","graph","chain","time","audit"];
 const TL={email:"Email",phone:"Телефон",domain:"Домен",ip:"IP",account:"Аккаунт",file:"Файл",person:"Человек",org:"Организация",address:"Адрес",wallet:"Кошелёк",iban:"Счёт IBAN",hash:"Хэш файла",imei:"IMEI",plate:"Госномер"};
 let T=PAGE_T,ME=null,STARTED=false;
 let cases=[],cur=null,st=null,tab="src",ef="all",eq="";
@@ -2790,13 +2857,13 @@ function num(el,to){const f=+el.dataset.v||0;el.dataset.v=to;const t0=performanc
 function moveInk(){const b=$(".tab.on"),k=$("#ink");if(!b||!k)return;k.style.opacity=b.offsetParent?1:0;k.style.transform="translateY("+b.offsetTop+"px)"}
 function setTab(t){tab=t;$$(".tab,.mnav button").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
  document.body.classList.toggle("notcase",!CASE_TABS.includes(t));if(innerWidth<=820)scrollTo(0,0);
- $$(".panel").forEach(p=>p.classList.toggle("on",p.id==="p-"+t));moveInk();if(t==="graph")setTimeout(()=>{sizeCv();loops()},30);if(t==="time")renderTimeline();if(t==="chain")loadChain();
+ $$(".panel").forEach(p=>p.classList.toggle("on",p.id==="p-"+t));moveInk();if(t==="graph")setTimeout(()=>{sizeCv();loops()},30);if(t==="time")renderTimeline();if(t==="chain")loadChain();if(t==="pult")pultOpen();
  if(t==="globe")setTimeout(()=>{globeOpen();loops()},30);if(t==="labs")labsOpen();if(t==="ct")ctOpen();loops()}
 // циклы отрисовки графа и глобуса работают только на своей вкладке и в видимом окне
 function loops(){if(tab==="graph"&&!GRAF)GRAF=requestAnimationFrame(tick);if(tab==="globe"&&GW&&!GV.raf){GV.last=performance.now();GV.raf=requestAnimationFrame(gTick)}}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)loops()});
 $$(".tab").forEach(b=>b.onclick=()=>setTab(b.dataset.t));
-const MORE=[["chain","Цепочка расследования"],["time","Хронология"],["audit","Журнал аудита"],["radar","IP-радар"],["leaks","Утечки"],["globe","Глобус"],["ct","CT-поток"],["labs","XSS-лаборатория"]];
+const MORE=[["pult","Пульт"],["chain","Цепочка расследования"],["time","Хронология"],["audit","Журнал аудита"],["radar","IP-радар"],["leaks","Утечки"],["globe","Глобус"],["ct","CT-поток"],["labs","XSS-лаборатория"]];
 function moreMenu(x,y){showMenu(x,y,[["Разделы",null],...MORE.map(([t,l])=>[l,()=>setTab(t)]),["Кейс",null],
  ["Сравнить снимки",openCompare],["Проверить целостность",()=>$("#ver").click()],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Сценарии",openPlaybooks],["Гипотезы",openAch],["Якоря в блокчейне",openAnchors],
  ["ИИ-сводка",openAi],["Экспорт",()=>$("#rep").click()],["Обсуждение и задачи",()=>openDiscuss()],["Корзина",openTrash],["Ещё",null],["Тур по программе",()=>startTour(0)],...(GUEST?[]:[["Создать учебный кейс",makeDemo]]),
@@ -2841,7 +2908,7 @@ function render(){
  renderSrc();
  renderEnts();
  $("#tl").innerHTML=st.audit.map((a,i)=>`<div class="ev2" style="--i:${Math.min(i,20)}"><b>${esc(a.action)}</b> <span style="color:var(--mu)">${esc(a.ts)}</span><br>${esc(a.detail)}<br><small>${esc(a.hash)}</small></div>`).join("")||'<div class="empty"><b>Журнал пуст</b>Здесь появится каждое действие с кейсом.</div>';
- buildGraph();moveInk();if(tab==="time")renderTimeline();if(tab==="chain"||CHAIN_CASE!==cur.id)loadChain()}
+ buildGraph();moveInk();if(tab==="pult")pultOpen();if(tab==="time")renderTimeline();if(tab==="chain"||CHAIN_CASE!==cur.id)loadChain()}
 function renderSrc(){const P=$("#p-src"),S=st.sources;
  if(!S.length){P.classList.add("only");P.innerHTML='<div class="empty"><b>Источников пока нет</b>Вставьте URL в поле сверху и нажмите «Архивировать» или сохраните в кейс результат инструмента.</div>';return}
  P.classList.remove("only");
@@ -3695,6 +3762,7 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
    <div class="frow"><label>Размер интерфейса</label><div class="segs" id="szoom" style="justify-self:start">${[["1","100%"],["1.15","115%"],["1.3","130%"],["1.5","150%"]].map(([v,l])=>`<button type="button" data-v="${v}" class="${String(uiZ())===v?"on":""}">${l}</button>`).join("")}</div></div>
    ${chk("scontr",document.documentElement.dataset.contrast==="high","Высокий контраст: ярче подписи и границы, толще рамка фокуса")}
    ${chk("scvd",document.documentElement.dataset.cvd==="1","Цвета графа, различимые при дальтонизме")}
+   ${chk("sboot",s.boot_anim!==false,"Анимация запуска: проверка происхождения при входе")}
    ${chk("sreprus",s.report_ru,"Отчёты всегда на русском (иначе — на языке интерфейса)")}
    <div class="hint">Меняется сразу. Перевод машинный; юридические документы остаются на русском.</div></div>
   <div class="frow"><label>Прокси: HTTP, SOCKS5 или Tor</label><input id="sproxy" placeholder="http://127.0.0.1:8080 или socks5h://127.0.0.1:9050" value="${esc(s.proxy)}"></div>
@@ -3732,7 +3800,7 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
   const g=id=>b.querySelector(id);
   try{await api("settings",{proxy:g("#sproxy").value,timeout:+g("#stime").value||15,keys,ai_model:g("#smodel").value,
    capture_screenshot:g("#scap").checked,capture_pdf:g("#spdf").checked,tsa_enabled:g("#stsa").checked,ots_enabled:g("#sots").checked,tsa_url:g("#stsau").value,check_updates:g("#supd").checked,
-   stealth_ua:g("#sstealth").checked,report_ru:g("#sreprus").checked,backup_auto:g("#sbak").checked,backup_dir:g("#sbakdir").value,backup_keep:g("#sbakn").value,gentle:g("#sgentle").checked,break_min:g("#sbreak").value,translate_url:g("#strurl").value,ollama_url:g("#sollama").value,ollama_model:g("#sollm").value});
+   stealth_ua:g("#sstealth").checked,report_ru:g("#sreprus").checked,boot_anim:g("#sboot").checked,backup_auto:g("#sbak").checked,backup_dir:g("#sbakdir").value,backup_keep:g("#sbakn").value,gentle:g("#sgentle").checked,break_min:g("#sbreak").value,translate_url:g("#strurl").value,ollama_url:g("#sollama").value,ollama_model:g("#sollm").value});
    toast("Настройки сохранены","ok");closeModal();loadCare()}catch(x){toast(x.message,"bad")}};
  b.querySelector("#slang").onchange=async e=>{await setLang(e.target.value);savePrefs({lang:e.target.value})};
  b.querySelector("#sbaknow").onclick=()=>{closeModal();openBackups()};vaultBox(b.querySelector("#svault"));
@@ -4515,7 +4583,7 @@ async function showAuth(){if(GUEST)return guestJoin();
   const y=e.target.closest("[data-eye]");if(y){const i=box.querySelector("#"+y.dataset.eye);i.type=i.type==="password"?"text":"password"}}}
 function enter(r){T=r.token;ME=r.user;$("#auth").hidden=true;$("#uname").textContent=ME.username;$("#uav").textContent=ME.username.slice(0,1);
  if(ME.terms_version!==ME.current_terms)termsUpdate();
- else if(!ME.guest)api("settings").then(s=>{if(!s.tour_done)setTimeout(welcome,700)}).catch(()=>{});
+ else if(!ME.guest)api("settings").then(async s=>{if(s.boot_anim!==false)await bootSeq();if(!s.tour_done)setTimeout(welcome,400)}).catch(()=>{});
  if(!STARTED){STARTED=true;renderTools();moveInk();sizeCv();setTimeout(checkUpdates,4000)}cur=null;loadCases();loadCare()}
 function termsUpdate(){const b=modal("Обновлены условия",`<div class="hint">Условия использования и Политика конфиденциальности изменились. Прочитайте их и примите, чтобы продолжить, или выйдите.</div>
  <div class="docs" style="margin:12px 0"><button class="ghost" data-doc="terms">Условия</button><button class="ghost" data-doc="privacy">Конфиденциальность</button></div>
@@ -4911,6 +4979,101 @@ function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=perfor
   api("perf",{label,fps:Math.round(frames/(ms/1000)),worst_ms:Math.round(worst),slow_frames:slow,longtasks:lt.slice(0,15),tab,modal:modalOpen(),
    focus:document.hasFocus(),sources:st?st.sources.length:0,entities:st?st.entities.length:0,graph_nodes:G.nodes.length,globe:gl,
    screen:`${innerWidth}x${innerHeight}@${devicePixelRatio}`,ct:!!(window.CTT)}).catch(()=>{})})(t0)}
+
+/* =================== 3.8: ЗАПУСК — ПРОВЕРКА ПРОИСХОЖДЕНИЯ =================== */
+function bootSeq(){return new Promise(async done=>{
+ if(GUEST||matchMedia("(prefers-reduced-motion: reduce)").matches)return done();let B;try{B=await api("boot")}catch(x){return done()}
+ const el=document.createElement("div");el.id="boot";el.innerHTML='<canvas></canvas><span class="skip">НАЖМИТЕ, ЧТОБЫ ПРОПУСТИТЬ</span>';document.body.append(el);trTree(el);
+ const cv=el.querySelector("canvas"),g=cv.getContext("2d"),cs=getComputedStyle(document.documentElement),C=k=>cs.getPropertyValue(k).trim();
+ const BG=C("--bg"),TX=C("--tx"),MU=C("--mu"),MU2=C("--mu2"),BAD=C("--bad");let W=0,H=0,DP=1;
+ const fit=()=>{DP=Math.min(devicePixelRatio||1,2);W=el.clientWidth;H=el.clientHeight;cv.width=W*DP;cv.height=H*DP};fit();
+ const cl=(x,a=0,b=1)=>x<a?a:x>b?b:x,ease=x=>{x=cl(x);return x*x*(3-2*x)},seg=(s,a,b)=>ease((s-a)/(b-a));
+ const sp=s=>s.split("").join(String.fromCharCode(8202));
+ const tx=(s,x,y,f,c,a=1,al="left")=>{g.globalAlpha=a;g.fillStyle=c;g.font=f;g.textAlign=al;g.fillText(s,x,y);g.globalAlpha=1;g.textAlign="left"};
+ const snapBad=B.snap_checked-B.snap_ok,allOk=B.audit_ok&&!snapBad;
+ const L=[["СБОРКА",`provenio ${B.version}`,"ОК",1],["ЖУРНАЛ АУДИТА",`${B.audit_count} записей · цепочка хэшей`,B.audit_ok?"ЦЕЛ":"НАРУШЕН",B.audit_ok],
+  ["СНИМКИ",`${B.snap_ok} из ${B.snap_checked} последних · sha256`,snapBad?`${snapBad} НЕ СОВПАДАЮТ`:"ОК",!snapBad],
+  ["ЯКОРЯ",B.anchors?`OpenTimestamps · ${B.anchors}, в Bitcoin ${B.anchors_confirmed}`:"OpenTimestamps · пока нет","ОК",1],
+  ["БАЗА",B.vault?"AES-256-GCM · ключ из пароля":"без шифрования","ОТКРЫТА",1],["ИНСТРУМЕНТЫ",`${B.tools} загружено`,"ОК",1],
+  ["ЯЗЫКИ",B.langs.join(" · "),"ОК",1],["КЕЙСЫ",`${B.cases} · ${B.sources} источников · ${B.entities} сущностей`,"ОК",1],
+  ["СОВМЕСТНО",B.guests.length?`в сети: ${B.guests.join(", ")}`:B.collab?"доступ включён":"доступ выключен",B.guests.length?"СВЯЗЬ":"—",1]];
+ if(L10N.dict)L.forEach(r=>{r[0]=tr(r[0]);r[1]=tr(r[1]);r[2]=tr(r[2])});
+ const hx=(i,n)=>{const h=B.audit_head||"0000000000000000";let s="";for(let k=0;k<n;k++)s+=h[(i*7+k*3)%h.length];return s};
+ const D=4.6;let t0=performance.now(),skip=false,raf=0;
+ const finish=()=>{if(el.dataset.out)return;el.dataset.out=1;cancelAnimationFrame(raf);el.style.opacity=0;document.body.classList.add("assemble");
+  setTimeout(()=>{el.remove();document.body.classList.remove("assemble")},1300);if(cur&&tab==="src")setTab("pult");done()};
+ el.onclick=finish;const kd=e=>{removeEventListener("keydown",kd);finish()};addEventListener("keydown",kd);
+ function frame(now){const s=(now-t0)/1000;if(s>D)return finish();g.setTransform(DP,0,0,DP,0,0);g.fillStyle=BG;g.fillRect(0,0,W,H);
+  const x0=Math.max(40,W/2-400),y0=Math.max(120,H/2-190),a=1-seg(s,2.25,2.6);
+  if(a>0){tx(sp(tr("ПРОВЕРКА ПРОИСХОЖДЕНИЯ")),x0,y0-40,"600 12px Bahnschrift",MU,a);
+   g.strokeStyle=TX;g.globalAlpha=a;g.lineWidth=1;g.beginPath();const lw=800*seg(s,0,.35);g.moveTo(x0,y0-28);g.lineTo(x0+lw,y0-28);g.stroke();g.globalAlpha=1;
+   L.forEach((r,i)=>{const st=.15+i*.17,v=seg(s,st,st+.07);if(v<=0)return;const y=y0+i*28,ok=s>st+.14,n=Math.round(r[1].length*cl((s-st)/.12));
+    tx(r[0],x0,y,"600 12px Bahnschrift",MU,v*a);tx(r[1].slice(0,n),x0+160,y,"13px Consolas",TX,v*a);
+    g.fillStyle=MU2;g.globalAlpha=.6*v*a;g.font="13px Consolas";for(let d=x0+160+g.measureText(r[1].slice(0,n)).width+10;d<x0+600;d+=6)g.fillRect(d,y-3,1.5,1.5);g.globalAlpha=1;
+    const bad=!r[3];if(ok&&bad){g.fillStyle=BAD;g.globalAlpha=v*a;g.fillRect(x0+610,y-13,190,18);g.globalAlpha=1}
+    tx(ok?r[2]:["◐","◓","◑","◒"][Math.floor(s*12)%4],ok&&bad?x0+705:x0+800,y,"600 12px Bahnschrift",ok&&bad?BG:ok?TX:MU,v*a,ok&&bad?"center":"right")});
+   const by=y0+L.length*28+26,nb=Math.min(24,Math.max(4,Math.round((W-2*x0)/34)));
+   for(let i=0;i<nb;i++){const x=x0+i*32;g.globalAlpha=a;g.strokeStyle=MU2;g.strokeRect(x,by,18,12);if(s>.2+i*1.7/nb){g.fillStyle=i===nb-1?TX:MU;g.fillRect(x+3,by+3,12,6)}if(i<nb-1){g.fillStyle=MU2;g.fillRect(x+18,by+5.5,14,1)}g.globalAlpha=1}
+   const pr=seg(s,.2,1.9),cnt=Math.round(B.audit_count*pr);tx(cnt.toLocaleString(),x0,by+82,"600 56px Bahnschrift",pr>=1&&!B.audit_ok?BAD:TX,a);
+   tx(tr("записей журнала проверено"),x0+g.measureText(cnt.toLocaleString()).width+16,by+82,"15px Georgia",MU,a)}
+  const lv=seg(s,2.45,2.8)*(1-seg(s,4.1,4.6));if(lv>0){const word="PROVENIO",gap=Math.min(64,W/14),cy=H/2;
+   word.split("").forEach((c,i)=>{const v=seg(s,2.45+i*.06,2.6+i*.06)*lv,x=W/2+(i-3.5)*gap;tx(c,x,cy+(1-v)*12,`600 ${Math.round(gap)}px Bahnschrift`,TX,v,"center");tx(hx(i,4),x,cy+32,"11px Consolas",MU2,v*.8,"center")});
+   const u=seg(s,3,3.3)*lv;g.fillStyle=TX;g.fillRect(W/2-gap*4*u,cy+48,gap*8*u,2);
+   const sv=seg(s,3.2,3.35)*lv;if(sv>0){g.save();g.translate(W/2,cy+96);g.rotate(-.04);const sc=1+(1-seg(s,3.2,3.35))*.5;g.scale(sc,sc);g.globalAlpha=sv;g.strokeStyle=allOk?TX:BAD;g.lineWidth=2;g.strokeRect(-200,-20,400,40);g.lineWidth=1;g.strokeRect(-195,-15,390,30);
+    tx(sp(tr(allOk?"ПРОИСХОЖДЕНИЕ ПОДТВЕРЖДЕНО":"ЦЕЛОСТНОСТЬ НАРУШЕНА — ПРОВЕРЬТЕ")),0,6,"600 14px Bahnschrift",allOk?TX:BAD,sv,"center");g.restore()}}
+  g.fillStyle="#000";g.globalAlpha=.08;for(let y=0;y<H;y+=3)g.fillRect(0,y,W,1);g.globalAlpha=1;
+  raf=requestAnimationFrame(frame)}
+ raf=requestAnimationFrame(frame)})}
+
+/* =================== 3.8: ПУЛЬТ =================== */
+const PU={raf:0,tl:null,ctr:[],hits:[]};
+const hashA=s=>{let h=2166136261;for(const c of String(s))h=Math.imul(h^c.charCodeAt(0),16777619);return((h>>>0)%3600)/10};
+function pultContacts(){if(!st)return[];return[...st.entities].sort((a,b)=>b.src.length-a.src.length||b.conf-a.conf).slice(0,40).map((e,k,A)=>({e,ang:hashA(e.type+e.value),ring:.55+2.3*(A.length>1?k/(A.length-1):0)+((hashA(e.value)%10)/10-.5)*.25}))}
+async function pultOpen(){if(!cur||!st)return;const P=$("#p-pult");
+ $("#plog").innerHTML=st.audit.slice(0,14).map(a=>`<div><b>${esc(a.ts)}</b>${esc(a.action)} ${esc(String(a.detail||"").slice(0,90))}</div>`).join("")||'<div class="pmsg">Журнал пуст</div>';
+ const i=st.integrity,last=st.audit.slice(0,10).reverse();
+ $("#pint").innerHTML=`<div class="pblocks">${last.map((a,k)=>`<i class="${k===last.length-1?"last":""}" title="${esc(a.hash)}"></i>${k<last.length-1?"<s></s>":""}`).join("")}</div>
+  <div class="pint">Журнал: <b class="${i.chain?"":"bad"}">${i.chain?"цел":"НАРУШЕН"}</b> · записей ${st.audit.length}<br>Снимки: <b>${i.snap_ok}</b> целы${i.snap_bad?` · <b class="bad">${i.snap_bad} нарушены</b>`:""}<br>Последний блок: ${esc((st.audit[0]||{}).hash||"—").slice(0,16)}</div>
+  <button class="ghost" style="margin-top:10px" onclick="$('#ver').click()">Проверить сейчас</button>`;
+ pultPeople();const C=pultContacts();
+ $("#pcl").innerHTML=C.slice(0,9).map((c,k)=>`<div data-e="${c.e.id}"><span>${esc((TL[c.e.type]||c.e.type).slice(0,6))}</span><span title="${esc(c.e.value)}">${esc(c.e.value)}</span></div>`).join("")||'<div class="pmsg">Сущностей пока нет</div>';
+ $("#pcl").onclick=e=>{const r=e.target.closest("[data-e]");if(r)openDossier(+r.dataset.e)};
+ try{const[ev,ctr]=await Promise.all([api("timeline?case="+cur.id),api("contradictions?case="+cur.id).catch(()=>[])]);PU.tl=ev;PU.ctr=ctr}catch(x){PU.tl=[]}
+ pultTimeline();if(!PU.raf)PU.raf=requestAnimationFrame(pultTick)}
+function pultPeople(){const me=`<div><i>${esc((ME&&ME.username||"?").slice(0,1).toUpperCase())}</i><span>${esc(ME?ME.username:"")}<small>${ME&&ME.guest?"гость":"владелец кейса"} · вы</small></span></div>`;
+ const el=$("#ppl");if(el)el.innerHTML=me+PEERS.map(p=>`<div style="--pc:${p.color}"><i>${esc(p.name.slice(0,1).toUpperCase())}</i><span>${esc(p.name)}<small>${ROLEL[p.role]||""} · ${TABL[p.tab]||p.tab||"кейс"}</small></span></div>`).join("")}
+function pultTick(now){PU.raf=0;if(tab!=="pult"||document.hidden||!st)return;const c=$("#pcv");if(!c||!c.clientWidth)return;
+ const dp=Math.min((devicePixelRatio||1)*uiZ(),3),w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*dp)){c.width=Math.round(w*dp);c.height=Math.round(h*dp)}
+ const g=c.getContext("2d"),cs=getComputedStyle(document.documentElement),TX=cs.getPropertyValue("--tx").trim(),MU=cs.getPropertyValue("--mu2").trim();
+ g.setTransform(dp,0,0,dp,0,0);g.clearRect(0,0,w,h);const cx=w/2,cy=h/2,R=Math.min(w,h)/2-18,sw=(now/1000*1.2)%6.2832-Math.PI/2;
+ g.strokeStyle=MU;g.lineWidth=1;g.globalAlpha=.6;g.beginPath();for(const r of[R/3,R*2/3,R]){g.moveTo(cx+r,cy);g.arc(cx,cy,r,0,7)}g.moveTo(cx-R,cy);g.lineTo(cx+R,cy);g.moveTo(cx,cy-R);g.lineTo(cx,cy+R);g.stroke();
+ g.globalAlpha=.7;g.font="10px Bahnschrift";g.fillStyle=MU;g.textAlign="center";for(let a=0;a<360;a+=90){const an=a*Math.PI/180-Math.PI/2;g.fillText(String(a).padStart(3,"0"),cx+Math.cos(an)*(R+11),cy+Math.sin(an)*(R+11)+3)}g.textAlign="left";
+ for(let i=0;i<36;i++){g.globalAlpha=.2*(1-i/36)**2;g.fillStyle=TX;g.beginPath();g.moveTo(cx,cy);g.arc(cx,cy,R,sw-i*.022-.023,sw-i*.022);g.closePath();g.fill()}
+ g.globalAlpha=.9;g.strokeStyle=TX;g.beginPath();g.moveTo(cx,cy);g.lineTo(cx+Math.cos(sw)*R,cy+Math.sin(sw)*R);g.stroke();
+ const C=pultContacts(),hot=new Set(),focus=new Map(PEERS.filter(p=>p.focus&&p.focus.id&&p.focus.id[0]==="e").map(p=>[+p.focus.id.slice(1),p]));PU.hits=[];
+ C.forEach(({e,ang,ring})=>{const an=ang*Math.PI/180-Math.PI/2,r=ring/3*R,x=cx+Math.cos(an)*r,y=cy+Math.sin(an)*r;let d=(sw-an)%6.2832;if(d<0)d+=6.2832;const br=Math.exp(-d/1.2);if(d<.6)hot.add(e.id);
+  g.globalAlpha=.3+.7*br;g.fillStyle=TX;g.beginPath();g.arc(x,y,2.5+br*2,0,7);g.fill();PU.hits.push({x,y,id:e.id});
+  if(br>.8){g.globalAlpha=br;g.font="11px Consolas";const lb=e.value.length>22?e.value.slice(0,21)+"…":e.value,lw=g.measureText(lb).width;g.fillText(lb,x+8+lw>w-4?x-8-lw:x+8,y-6)}
+  const p=focus.get(e.id);if(p){const s=12+3*Math.sin(now/200);g.globalAlpha=1;g.strokeStyle=p.color;g.lineWidth=2;g.beginPath();
+   for(const[sx,sy]of[[-1,-1],[1,-1],[1,1],[-1,1]]){g.moveTo(x+sx*s,y+sy*(s-5));g.lineTo(x+sx*s,y+sy*s);g.lineTo(x+sx*(s-5),y+sy*s)}g.stroke();g.fillStyle=p.color;g.font="600 11px Bahnschrift";g.fillText(p.name,x+s+4,y+s+2);g.lineWidth=1}});
+ g.globalAlpha=1;g.fillStyle=TX;g.beginPath();g.arc(cx,cy,3.5,0,7);g.fill();
+ $$("#pcl [data-e]").forEach(r=>r.classList.toggle("hot",hot.has(+r.dataset.e)));
+ PU.raf=requestAnimationFrame(pultTick)}
+$("#pcv").onclick=e=>{const c=e.currentTarget,r=c.getBoundingClientRect(),z=r.width/(c.clientWidth||r.width)||1,x=(e.clientX-r.left)/z,y=(e.clientY-r.top)/z;
+ let best=null,bd=12;for(const h of PU.hits){const d=Math.hypot(h.x-x,h.y-y);if(d<bd){bd=d;best=h}}if(best)openDossier(best.id)};
+function pultTimeline(){const c=$("#ptl");if(!c||!c.clientWidth)return;const dp=Math.min((devicePixelRatio||1)*uiZ(),3),w=c.clientWidth,h=c.clientHeight;c.width=w*dp;c.height=h*dp;
+ const g=c.getContext("2d"),cs=getComputedStyle(document.documentElement),TX=cs.getPropertyValue("--tx").trim(),MU=cs.getPropertyValue("--mu").trim(),BG=cs.getPropertyValue("--surface").trim();
+ g.setTransform(dp,0,0,dp,0,0);g.clearRect(0,0,w,h);const ev=(PU.tl||[]).map(e=>({t:Date.parse(String(e.date).replace(" ","T")),e})).filter(x=>x.t>0);
+ if(!ev.length){g.fillStyle=MU;g.font="13px Georgia";g.fillText(tr("Дат пока нет — они появятся после архивации страниц и WHOIS"),0,40);return}
+ let y0=new Date(Math.min(...ev.map(x=>x.t))).getFullYear(),y1=new Date(Math.max(...ev.map(x=>x.t))).getFullYear()+1;if(y1-y0<2)y0=y1-2;
+ const X=22,Wd=w-44,Y=50,px=t=>X+(new Date(t).getFullYear()-y0+(new Date(t).getMonth()+new Date(t).getDate()/31)/12)/(y1-y0)*Wd,n=y1-y0;
+ for(let i=0;i<n;i++){g.fillStyle=i%2?BG:TX;g.globalAlpha=i%2?1:.7;g.fillRect(X+i*Wd/n,Y,Wd/n,6)}g.globalAlpha=1;g.strokeStyle=MU;g.strokeRect(X,Y,Wd,6);
+ g.font="10.5px Bahnschrift";g.fillStyle=MU;const step=Math.ceil(n/14);for(let i=0;i<=n;i+=step)g.fillText(String(y0+i),X+i*Wd/n-12,Y+24);
+ for(const c of PU.ctr||[]){const a=Date.parse(String(c["Дата 1"]).replace(" ","T")),b=Date.parse(String(c["Дата 2"]).replace(" ","T"));if(!(a&&b))continue;
+  const xa=px(Math.min(a,b)),xb=px(Math.max(a,b));g.fillStyle=TX;g.fillRect(xa,Y-4,Math.max(3,xb-xa),14);g.font="italic 12.5px Georgia";g.fillText(tr("противоречие")+": "+tr(c["Вид"]||""),xa,Y-10)}
+ const seen=new Set();ev.forEach(({t,e})=>{const x=px(t);g.fillStyle=e.kind==="fact"?TX:MU;g.beginPath();g.arc(x,Y+3,e.kind==="fact"?4:2.5,0,7);g.fill();
+  const yr=new Date(t).getFullYear();if(e.kind==="fact"&&!seen.has(yr)&&!(PU.ctr||[]).length){seen.add(yr);g.font="italic 11.5px Georgia";g.fillStyle=MU;g.fillText(String(e.label).slice(0,28),x+5,Y-8)}})}
+addEventListener("resize",()=>{if(tab==="pult")pultTimeline()});
 /* =================== 3.7: ПЕРВЫЙ ЗАПУСК — ТУР И УЧЕБНЫЙ КЕЙС =================== */
 const TOUR=[["#casesw","Кейсы","Расследование живёт в кейсе: источники, сущности, граф и цепочка. Здесь — переключение и новый кейс."],
  [".capture","Архивация","Вставьте адрес страницы и нажмите «Архивировать»: Provenio сохранит копию с хэшем SHA-256, скриншотом и меткой времени."],
@@ -5021,7 +5184,7 @@ function renderPeers(){const el=$("#peers");if(!el)return;
  $$("#p-src tr[data-sid] .pdot").forEach(x=>x.remove());
  for(const p of PEERS)if(p.focus&&p.focus.id&&p.focus.id[0]==="s"){const r=$(`#p-src tr[data-sid="${+p.focus.id.slice(1)}"] .ti`);
   if(r)r.insertAdjacentHTML("afterbegin",`<span class="pdot" style="--pc:${p.color}" title="${esc(p.name)} смотрит этот источник"></span>`)}
- if(tab==="graph")drawGraph()}
+ if(tab==="graph")drawGraph();if(tab==="pult")pultPeople()}
 function drawPeers(v){for(const p of PEERS){if(!p.focus||!p.focus.id)continue;const n=G.nodes.find(x=>x.id===p.focus.id);if(!n)continue;
  cx.strokeStyle=p.color;cx.lineWidth=2.4/v.k;cx.beginPath();cx.arc(n.x,n.y,rad(n)+7/v.k,0,6.2832);cx.stroke();
  cx.fillStyle=p.color;cx.font=`600 ${11/v.k}px Segoe UI,sans-serif`;cx.textAlign="left";cx.fillText(p.name,n.x+rad(n)+9/v.k,n.y-rad(n)-4/v.k)}}

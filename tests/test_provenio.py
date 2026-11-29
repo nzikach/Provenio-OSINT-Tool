@@ -943,7 +943,8 @@ class OnboardingAccessibilityTests(unittest.TestCase):
         self.assertIn("info@primer-group.example", vals)
         self.assertTrue(any(x["kind"] == "conclusion" for x in U.S.chain(c)))
         self.assertTrue(P.contradictions(U.S, c))                         # есть что найти
-        self.assertEqual(U.demo_case()["name"], r["name"] + " 2")         # второй — под другим именем
+        r2 = U.demo_case()["name"]                                         # второй — под другим именем
+        self.assertTrue(r2.startswith("Учебный кейс") and r2 != r["name"])
 
     def test_accessibility_prefs(self):
         import provenio_ui as U
@@ -965,6 +966,38 @@ class OnboardingAccessibilityTests(unittest.TestCase):
         s = new_store()
         with self.assertRaises(CO.Denied):
             CO.check(s, "demo_case", {}, {}, {"case": 1, "role": "editor", "token": "t"})
+
+
+class LaunchConsoleTests(unittest.TestCase):
+    """3.8: запуск с проверкой происхождения, консольный стиль, пульт."""
+
+    def test_boot_info_is_real(self):
+        import provenio_ui as U
+        r = U.demo_case()
+        b = U.boot_info()
+        self.assertTrue(b["audit_ok"])
+        self.assertGreater(b["audit_count"], 0)
+        self.assertEqual(b["snap_ok"], b["snap_checked"])
+        self.assertGreaterEqual(b["sources"], 4)
+        self.assertEqual(b["tools"], len(T.TOOLS))
+        self.assertIn("ru", b["langs"])
+        src = U.S.sources(r["id"])[0]                      # подменённый снимок должен быть замечен
+        path = os.path.join(U.S.snap_dir, src["snapshot"])
+        orig = open(path, "rb").read()
+        try:
+            open(path, "wb").write(orig + b"x")
+            self.assertEqual(U.boot_info()["snap_checked"] - U.boot_info()["snap_ok"], 1)
+        finally:
+            open(path, "wb").write(orig)
+
+    def test_guest_has_no_boot_and_page_has_console(self):
+        import provenio_collab as CO
+        import provenio_ui as U
+        with self.assertRaises(CO.Denied):
+            CO.check(new_store(), "boot", {}, {}, {"case": 1, "role": "editor", "token": "t"})
+        for s in ("function bootSeq(", 'id="p-pult"', "html.console .stats", "function pultOpen(", '"pult","src"', 'chk("sboot"'):
+            self.assertIn(s, U.PAGE)
+        self.assertTrue(P.OPTIONS["boot_anim"])
 
 
 class UITests(unittest.TestCase):

@@ -241,7 +241,7 @@ def case_of_file(store, name):
 # Пути, которые гостю недоступны совсем (настройки, аккаунт хозяина, другие кейсы, ключи и деньги хозяина)
 DENY = {"case", "settings", "lan", "collab_admin", "portable", "open_data_dir", "perf", "puppets", "package_check",
         "package_import", "update_check", "intersections", "ai_summary", "ct", "ransom_watch", "notifications",
-        "search", "backup", "vault", "update_install", "update_run", "demo_case"}
+        "search", "backup", "vault", "update_install", "update_run", "demo_case", "boot"}
 # Только чтение — доступно проверяющему
 READ = {"cases", "state", "timeline", "chain", "weights", "contradictions", "case_images", "berkeley", "mediacard",
         "bias", "ai_log", "custody", "info", "netmode", "taskbooks", "versions", "diff", "dossier", "job_status",
