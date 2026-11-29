@@ -33,6 +33,7 @@ import provenio_auth as A   # 2.2: локальная учётная запис�
 import provenio_labs as XL  # 2.3: XSS-лаборатория (отдельный сервер, другой origin)
 import provenio_sec as SEC  # 2.4: магия, криминалистика фото, email, вымогатели, CT-поток
 import provenio_lan as LANM  # 2.6: интерфейс на телефоне через домашнюю сеть
+import provenio_media as MD  # 3.5: признаки ИИ, Sentinel-2, первое появление, горизонт, карточка 5W
 import provenio_report as RP  # 3.5: Berkeley Protocol, журнал передачи и ИИ, DOCX/PDF, скрытие данных, презентация
 import provenio_preserve as PR  # 3.5: живы ли источники, внешние архивы, WARC, видео, вся страница
 import provenio_unique as UQ  # 2.5: якоря OpenTimestamps, свидетель, атрибуция, геопазл, самоаудит, ритм жизни
@@ -477,6 +478,11 @@ def unique_api(path, q, body):
                              note=f"{r['verdict'] or ''} {r['similarity'] if r['similarity'] is not None else ''}%")
             return r
         return start_custom("witness", src["url"], work, saveable=False)
+    if path == "mediacard":
+        cid = int(body.get("case") or qv("case"))
+        if body.get("field"):
+            return MD.media_card_set(S, cid, body["ref"], body["field"], body.get("status"), body.get("note"))
+        return MD.media_cards(S, cid)
     if path == "berkeley":
         cid = int(body.get("case") or qv("case"))
         if body.get("key"):
@@ -903,7 +909,7 @@ def api(path, q, body):
         print(f"[{time.strftime('%H:%M:%S')}] замер интерфейса: " + json.dumps(body, ensure_ascii=False)[:1500], flush=True)
         return {}
     if path in ("anchors", "anchor", "anchor_check", "witness", "ach", "geopuzzle_features", "geopuzzle",
-                "berkeley", "custody", "ai_log", "redact_shot"):
+                "berkeley", "custody", "ai_log", "redact_shot", "mediacard"):
         return unique_api(path, q, body)
     if path == "info":
         return {"version": P.APP_VERSION, "data_dir": P.DATA_DIR, "frozen": P.FROZEN, "portable": P.PORTABLE,
@@ -1708,6 +1714,10 @@ body.notcase #p-globe{height:calc(100vh - 88px)}
 .sev{font-weight:600;font-size:11px;padding:1px 6px;border-radius:4px;border:1px solid currentColor}
 .sev.c{color:var(--bad)}.sev.h{color:#ff9f6b}.sev.m{color:var(--warn)}.sev.i{color:var(--mu)}
 table.t{width:100%;border-collapse:collapse;font-size:12px}
+.w5{display:grid;grid-template-columns:150px 150px 1fr;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
+.satg,.pcg{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}.satc img,.pcg img{display:block;width:100%;max-height:320px;object-fit:contain;border:1px solid var(--line);background:#000}
+.hzn{display:block;width:100%;height:auto;margin:8px 0}.hzn .hzf{fill:var(--fg);fill-opacity:.18;stroke:var(--fg);stroke-width:1.2}.hzn .hz0{stroke:var(--mu);stroke-dasharray:3 4}.hzn text{fill:var(--mu);font-size:11px}
+@media(max-width:640px){.w5,.satg,.pcg{grid-template-columns:1fr}}
 .bkrow{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line)}
 .bkrow select{flex:none;max-width:170px}.bkst{flex:none;width:16px;text-align:center;color:var(--mu)}
 .bkrow.done .bkst{color:var(--fg)}.bkrow.na{opacity:.6}
@@ -2127,7 +2137,7 @@ $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPro
 $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();moreMenu(r.right-260,r.bottom+6)};
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
-  ["Матрица гипотез",openAch],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
+  ["Матрица гипотез",openAch],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -2204,6 +2214,7 @@ function detail(s){if(!s)return"";const tool=s.kind==="tool",ok=okSt(s);
   ${s.snapshot?`<a class="ghost" target="_blank" href="/snapshot/${encodeURIComponent(s.snapshot)}?t=${T}">${tool?"JSON":"Снимок"}</a>`:""}
   ${(s.att||[]).map(a=>`<a class="ghost" target="_blank" title="SHA-256 ${esc(a.sha256)}" href="/snapshot/${encodeURIComponent(a.file)}?t=${T}">${ATL[a.kind]||a.kind}</a>`).join("")}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="screenshot")?`<button class="ghost cap" data-id="${s.id}">Снять экран</button>`:""}
+  ${!tool?`<button class="ghost w5b" data-id="${s.id}" title="Кто, что, где, когда, зачем — статус проверки">Карточка 5W</button>`:""}
   ${shot?`<button class="ghost rdx" data-id="${s.id}" title="Закрасить лица, номера и имена — оригинал сохранится">Скрыть фрагменты</button>`:""}
   ${!tool&&ok&&!(s.att||[]).some(a=>a.kind==="video")?`<button class="ghost vid" data-id="${s.id}" title="Скачать видео со страницы и сохранить как доказательство">Сохранить видео</button>`:""}
   ${!tool?`<button class="ghost xarc" data-id="${s.id}" title="Internet Archive и archive.today">Внешние архивы</button>`:""}
@@ -2228,6 +2239,7 @@ $("#p-src").onclick=async e=>{
  if(b.classList.contains("cap")){b.classList.add("loading");try{const r=await api("capture",{id:b.dataset.id});const f=await waitJob(r.id);
   toast(f.state==="done"&&f.result.added?"Скриншот сохранён как доказательство":"Не удалось снять экран: "+(f.error||"браузер не ответил"),f.state==="done"&&f.result.added?"ok":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("exp")){openExpand(+b.dataset.id);return}
+ if(b.classList.contains("w5b")){open5W(+b.dataset.id);return}
  if(b.classList.contains("rdx")){const s=st.sources.find(x=>x.id===+b.dataset.id),sh=(s.att||[]).find(a=>a.kind==="screenshot");if(sh)openRedact(s.id,sh.file,sh.sha256);return}
  if(b.classList.contains("vid")){b.classList.add("loading");try{const r=await api("save_video",{id:b.dataset.id});const f=await waitJob(r.id);
   const ok_=f.state==="done"&&f.result["Сохранено"].length;modal(ok_?"Видео сохранено":"Видео не сохранено",fmtAny(f.result||{"Ошибка":f.error}))}catch(x){toast(x.message,"bad")}refresh();return}
@@ -2632,6 +2644,10 @@ const TOOLS=[
  {id:"ua_parse",cat:"Утилиты",tn:"Разбор User-Agent",td:"Браузер, система, устройство, бот или скрипт",ph:"строка User-Agent"},
  {id:"url_parse",cat:"Утилиты",tn:"Разбор URL",td:"Части адреса, Unicode-домен, трюки с @, подозрительные зоны и признаки атак",ph:"https://example.com/path?x=1"},
  {id:"password_gen",cat:"Утилиты",tn:"Генератор паролей",td:"Стойкие пароли и фразы-пароли на вашем компьютере",ph:"длина, например 24"},
+ {id:"ai_image",cat:"Файлы и медиа",tn:"Признаки ИИ-генерации",td:"C2PA, метки IPTC, параметры Stable Diffusion и ComfyUI в PNG, названия генераторов, данные камеры, типичные размеры кадра",ph:"URL картинки (или выберите файл)",file:1,wide:1,accept:"image/*"},
+ {id:"earliest",cat:"Файлы и медиа",tn:"Первое появление",td:"Где картинка или фраза появилась раньше всего: TinEye по дате, Lens, Яндекс, первая копия в Wayback, дата в EXIF",ph:"URL картинки или фраза"},
+ {id:"sat_compare",cat:"Файлы и медиа",tn:"Спутник до и после",td:"Безоблачные снимки Sentinel-2 до и после даты события с превью, ссылки на Copernicus, Worldview и Esri Wayback",ph:"50.45, 30.52 2024-03-10"},
+ {id:"horizon",cat:"Файлы и медиа",tn:"Профиль горизонта",td:"Силуэт гор вокруг точки по рельефу: угол и расстояние до вершин по всем направлениям. Добавьте «азимут 120» для направления съёмки",ph:"43.24, 76.95 азимут 160"},
  {id:"photo_weather",cat:"Файлы и медиа",tn:"Погода на момент съёмки",td:"Облачность, осадки, температура и высота солнца в месте и времени фото: сходится ли с тем, что на снимке",ph:"51.13, 71.43 2025-07-15 14:30 или файл",file:1,accept:"image/*"},
  {id:"steam",cat:"OSINT: аккаунты",tn:"Steam",td:"Ник, SteamID64, имя, место, дата регистрации, VAC-бан. Ник, ссылка или SteamID64",ph:"ник или ссылка на профиль"},
  {id:"telegram_profile",cat:"OSINT: аккаунты",tn:"Telegram: профиль по нику",td:"Тип (человек, бот, канал, группа), имя, описание, фото. Номер телефона по нику не узнать",ph:"@username"},
@@ -2769,6 +2785,8 @@ function fmtTool(id,d,body){
  if(id==="pattern")return patternView(d);
  if(id==="magic")return magicView(d);
  if(id==="img_forensics")return forensicsView(d);
+ if(id==="sat_compare")return satView(d);
+ if(id==="horizon")return horizonView(d);
  if(id==="email_headers")return mailView(d);
  if(id==="ransomware")return ransomView(d);
  if(id==="phishing")return phishView(d);
@@ -3128,6 +3146,48 @@ async function openContradictions(){if(!cur)return toast("Сначала выб�
 
 /* =================== 3.5: СОХРАНЕНИЕ ДОКАЗАТЕЛЬСТВ =================== */
 const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео",redacted:"Скриншот (скрыто)"};
+const W5=[["who","Кто снял"],["what","Что изображено"],["where","Где снято"],["when","Когда снято"],["why","Зачем опубликовано"]];
+const W5S={"":"не проверено",ok:"подтверждено",bad:"опровергнуто",unclear:"неясно"};
+async function open5W(sid){const s=st.sources.find(x=>x.id===sid);let cards;try{cards=await api("mediacard?case="+cur.id)}catch(x){return toast(x.message,"bad")}
+ const b=modal("Карточка проверки медиа (5W)",`<div class="hint">Пять вопросов проверки фото или видео из источника #${sid}. Статусы и заметки попадут в отчёт.</div><div class="mu mono" style="margin:6px 0;word-break:break-all">${esc(s.url)}</div>
+  ${W5.map(([k,t])=>{const f=((cards[sid]||{})[k])||{status:"",note:""};return `<div class="w5"><b>${t}</b><select data-w="${k}" aria-label="${t}: статус">${Object.entries(W5S).map(([v,l])=>`<option value="${v}" ${f.status===v?"selected":""}>${l}</option>`).join("")}</select><input data-wn="${k}" value="${esc(f.note)}" placeholder="Чем подтверждено" aria-label="${t}: на чём основано"></div>`}).join("")}`);
+ b.onchange=async e=>{const t=e.target;try{if(t.dataset.w)await api("mediacard",{case:cur.id,ref:sid,field:t.dataset.w,status:t.value});
+  if(t.dataset.wn)await api("mediacard",{case:cur.id,ref:sid,field:t.dataset.wn,note:t.value});toast("Карточка сохранена","ok")}catch(x){toast(x.message,"bad")}}}
+function fft1(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+ for(let len=2;len<=n;len<<=1){const a=-2*Math.PI/len,wr=Math.cos(a),wi=Math.sin(a),h=len>>1;for(let i=0;i<n;i+=len){let cr=1,ci=0;for(let k=0;k<h;k++){const p=i+k,q=p+h,tr=re[q]*cr-im[q]*ci,ti=re[q]*ci+im[q]*cr;re[q]=re[p]-tr;im[q]=im[p]-ti;re[p]+=tr;im[p]+=ti;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}}
+function spectrum(url){return new Promise(res=>{const img=new Image();img.onload=()=>{try{const N=256,c=document.createElement("canvas");c.width=c.height=N;const g=c.getContext("2d");
+  const s=Math.min(img.naturalWidth,img.naturalHeight,N),sx=(img.naturalWidth-s)/2|0,sy=(img.naturalHeight-s)/2|0;g.drawImage(img,sx,sy,s,s,0,0,N,N);
+  const d=g.getImageData(0,0,N,N).data,RE=[],IM=[],han=i=>0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
+  for(let y=0;y<N;y++){const R=new Float64Array(N),I=new Float64Array(N);for(let x=0;x<N;x++){const p=(y*N+x)*4;R[x]=(d[p]*.299+d[p+1]*.587+d[p+2]*.114)*han(x)*han(y)}fft1(R,I);RE.push(R);IM.push(I)}
+  for(let x=0;x<N;x++){const R=new Float64Array(N),I=new Float64Array(N);for(let y=0;y<N;y++){R[y]=RE[y][x];I[y]=IM[y][x]}fft1(R,I);for(let y=0;y<N;y++){RE[y][x]=R[y];IM[y][x]=I[y]}}
+  const M=new Float64Array(N*N);let mx=0;for(let y=0;y<N;y++)for(let x=0;x<N;x++){const v=Math.log1p(Math.hypot(RE[y][x],IM[y][x]));M[((y+N/2)%N)*N+(x+N/2)%N]=v;if(v>mx)mx=v}
+  let peaks=0;for(let y=4;y<N-4;y++)for(let x=4;x<N-4;x++){const dx=x-N/2,dy=y-N/2;if(Math.hypot(dx,dy)<16||Math.abs(dx)<=2||Math.abs(dy)<=2)continue;
+   const v=M[y*N+x];let sm=0,n=0,top=true;for(let j=-4;j<=4&&top;j++)for(let i=-4;i<=4;i++){if(!i&&!j)continue;const u=M[(y+j)*N+x+i];if(u>=v){top=false;break}sm+=u;n++}if(top&&v-sm/n>1.6)peaks++}
+  const out=g.createImageData(N,N);for(let i=0;i<N*N;i++){const v=Math.round(255*M[i]/mx);out.data[i*4]=out.data[i*4+1]=out.data[i*4+2]=v;out.data[i*4+3]=255}g.putImageData(out,0,0);
+  res({img:c.toDataURL(),peaks})}catch(e){res(null)}};img.onerror=()=>res(null);img.src=url})}
+async function openPhotoCheck(){
+ const b=modal("Проверка фото",`<div class="hint">Все проверки одного снимка сразу: метаданные и признаки ИИ, спектр пикселей, погода и солнце по GPS и дате, совпадения с картинками кейса, поиск первого появления. Снимок не отправляется в интернет, кроме запроса погоды по координатам.</div>
+  <input type="file" id="pcf" accept="image/*" aria-label="Выберите снимок" style="margin:10px 0"><div id="pco"></div>`);
+ b.querySelector("#pcf").onchange=async e=>{const f=e.target.files[0];if(!f)return;const o=b.querySelector("#pco");o.innerHTML='<div class="pmsg" id="pcm">Проверяю…</div>';
+  const url=URL.createObjectURL(f),msg=t=>{const m=b.querySelector("#pcm");if(m)m.textContent=t};let data;try{data=await readFile(f)}catch(x){return msg(x.message)}
+  const job=async name=>{try{const j=await api("job",{name,q:f.name,file:data,filename:f.name});const r=await waitJob(j.id);return r.state==="done"?r.result:{"Нет данных":r.error}}catch(x){return {"Нет данных":x.message}}};
+  msg("Спектр пикселей…");const sp=await spectrum(url);
+  msg("Метаданные и признаки ИИ…");const ai=await job("ai_image");
+  msg("Погода и солнце…");const wx=await job("photo_weather");
+  const dup=[];if(cur){msg("Сравниваю с картинками кейса…");try{const r=await api("case_images?case="+cur.id),h=await dhash(url),tok=u=>u+(u.includes("?")?"&":"?")+"t="+T;
+   if(h)for(const it of r.images.slice(0,120)){const h2=await dhash(tok(it.url));if(h2&&hamming(h,h2)<=10)dup.push(it)}}catch(_){}}
+  const spTxt=!sp?"не удалось прочитать изображение":sp.peaks>=6?`регулярных пиков в спектре: ${sp.peaks}. Так выглядят следы увеличения, повторного сжатия или генерации — проверьте вручную`:`выраженных регулярных пиков нет (${sp.peaks})`;
+  if(!b.isConnected)return;
+  o.innerHTML=`<div class="pcg"><div><div class="cap">Снимок</div><img src="${url}" alt="Проверяемый снимок"></div><div><div class="cap">Спектр яркости (Фурье)</div>${sp?`<img src="${sp.img}" alt="Спектр яркости снимка">`:""}<div class="mu" style="font-size:12px">${esc(spTxt)}</div></div></div>
+   <div class="cap" style="padding:14px 0 4px">Метаданные и признаки ИИ</div>${fmtAny(ai)}
+   <div class="cap" style="padding:14px 0 4px">Погода и солнце в момент съёмки</div>${fmtAny(wx)}
+   <div class="cap" style="padding:14px 0 4px">Совпадения с картинками кейса: ${dup.length}</div>${dup.map(x=>`<div class="mu">${esc(x.label)} · ${esc(x.origin||"")}</div>`).join("")||'<div class="mu">нет</div>'}
+   <div class="cap" style="padding:14px 0 4px">Первое появление</div><div class="mu">Загрузите снимок в <a href="https://tineye.com/" target="_blank" rel="noopener">TinEye</a> (сортировка по дате), <a href="https://lens.google.com/" target="_blank" rel="noopener">Google Lens</a> или <a href="https://yandex.ru/images/" target="_blank" rel="noopener">Яндекс Картинки</a>. Для картинки по адресу есть инструмент «Первое появление».</div>`}}
+function satView(d){const pv=(arr,t)=>{const s=(arr||[])[0];return `<div class="satc"><div class="cap">${t}</div>${s&&s.preview_b64?`<img src="data:image/jpeg;base64,${s.preview_b64}" alt="${t}: снимок Sentinel-2 от ${esc(s["Дата"])}">`:'<div class="empty" style="padding:20px">нет безоблачного снимка</div>'}${s?`<div class="mu" style="font-size:12px">${esc(s["Дата"])} · облачность ${s["Облачность, %"]}%</div>`:""}</div>`};
+ const strip=a=>(a||[]).map(({preview_b64,...x})=>x);return `<div class="satg">${pv(d["До"],"До")}${pv(d["После"],"После")}</div>`+fmtAny({...d,"До":strip(d["До"]),"После":strip(d["После"])})}
+function horizonView(d){const P=d.profile||[],W=720,H=170;if(!P.length)return fmtAny(d);const vs=P.map(p=>p["Угол, °"]),mn=Math.min(-1,...vs),mx=Math.max(1,...vs),y=v=>(H-16-(v-mn)/(mx-mn)*(H-30)).toFixed(1);
+ const pts=P.map(p=>`${(p["Азимут"]/360*W).toFixed(1)},${y(p["Угол, °"])}`).join(" ");const {profile,...rest}=d;
+ return `<svg viewBox="0 0 ${W} ${H}" class="hzn" role="img" aria-label="Профиль горизонта по азимутам"><line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" class="hz0"/><polygon points="0,${H-14} ${pts} ${W},${y(P[0]["Угол, °"])} ${W},${H-14}" class="hzf"/>${[["С",0],["СВ",45],["В",90],["ЮВ",135],["Ю",180],["ЮЗ",225],["З",270],["СЗ",315]].map(([t,a])=>`<text x="${(a/360*W+3).toFixed(0)}" y="${H-2}">${t}</text>`).join("")}</svg>`+fmtAny(rest)}
 function ctxOf(s){try{return s.ctx?JSON.parse(s.ctx):null}catch(_){return null}}
 const BKS={done:"выполнено",todo:"не выполнено",na:"не применимо"};
 async function openBerkeley(){if(!cur)return toast("Сначала выберите кейс","bad");

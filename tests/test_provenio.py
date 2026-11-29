@@ -1326,5 +1326,76 @@ class ReportProtocolTests(unittest.TestCase):
         self.assertIn("Шаг 2 из 2", sl)
 
 
+class MediaCheckTests(unittest.TestCase):
+    """3.5 (D): признаки ИИ, C2PA, размеры кадра, горизонт, карточка 5W."""
+
+    @staticmethod
+    def _png(w, h, texts=()):
+        import zlib as _z
+        def chunk(t, d):
+            return struct.pack(">I", len(d)) + t + d + struct.pack(">I", _z.crc32(t + d) & 0xffffffff)
+        raw = b"".join(b"\0" + b"\0" * w * 3 for _ in range(h))
+        body = chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+        for k, v in texts:
+            body += chunk(b"tEXt", k.encode() + b"\0" + v.encode())
+        return b"\x89PNG\r\n\x1a\n" + body + chunk(b"IDAT", _z.compress(raw)) + chunk(b"IEND", b"")
+
+    def test_png_parameters_is_strong_signal(self):
+        import provenio_media as M
+        png = self._png(64, 64, [("parameters", "a cat, Steps: 30, Sampler: Euler a, Model: sdxl_base")])
+        self.assertEqual(M.png_text(png)["parameters"][:5], "a cat")
+        self.assertEqual(M.image_size(png), (64, 64))
+        r = M.ai_image_signals({"file": base64.b64encode(png).decode(), "filename": "x.png"})
+        self.assertEqual(r["Вывод"], "есть явные метки ИИ-генерации")
+        plain = M.ai_image_signals({"file": base64.b64encode(self._png(30, 20)).decode(), "filename": "y.png"})
+        self.assertEqual(plain["Вывод"], "явных признаков генерации нет")
+        sized = M.ai_image_signals({"file": base64.b64encode(self._png(1024, 1024)).decode(), "filename": "z.png"})
+        self.assertEqual(sized["Вывод"], "только косвенные признаки — нужна ручная проверка")
+
+    def test_c2pa_and_iptc(self):
+        import provenio_media as M
+        blob = b"....jumb....c2pa....claim_generator" + bytes([0x60 + 17]) + b"Adobe_Firefly/2.0kc2pa.created....digitalSourceType/trainedAlgorithmicMedia"
+        info = M.c2pa_info(blob)
+        self.assertEqual(info["Создан программой"], "Adobe_Firefly/2.0")
+        self.assertEqual(info["Тип источника"], "trainedAlgorithmicMedia")
+        self.assertIn("created", info["Действия"])
+        self.assertIsNone(M.c2pa_info(b"plain jpeg bytes"))
+
+    def test_horizon_geometry(self):
+        import urllib.parse
+        import provenio_media as M
+        old = T._get_json
+
+        def fake(url, **kw):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            lats = [float(x) for x in q["latitude"][0].split(",")]
+            # гора 2000 м строго к югу от точки, всё остальное — равнина 500 м
+            return {"elevation": [2000.0 if la < 43.19 and abs(lo - 76.95) < 0.002 else 500.0
+                                  for la, lo in zip(lats, [float(x) for x in q["longitude"][0].split(",")])]}
+        T._get_json = fake
+        try:
+            h = M.horizon({"q": "43.24, 76.95 азимут 180"})
+        finally:
+            T._get_json = old
+        top = max(h["profile"], key=lambda x: x["Угол, °"])
+        self.assertEqual(top["Азимут"], 180)
+        self.assertGreater(top["Угол, °"], 10)
+        self.assertEqual(len(h["profile"]), 36)
+        self.assertTrue(all(abs(x["Азимут"] - 180) <= 30 for x in h["В направлении съёмки (±30°)"]))
+
+    def test_media_card(self):
+        import provenio_media as M
+        import provenio_report as RP
+        s = new_store()
+        c = s.add_case("Медиа")
+        M.media_card_set(s, c, 5, "where", status="ok", note="совпал горизонт")
+        M.media_card_set(s, c, 5, "when", status="bad")
+        self.assertEqual(M.media_cards(s, c)["5"]["where"], {"status": "ok", "note": "совпал горизонт"})
+        with self.assertRaises(ValueError):
+            M.media_card_set(s, c, 5, "how", status="ok")
+        self.assertIn("Карточки проверки медиа", RP.report_extras(s, s.case(c)))
+        self.assertEqual(M._parse_point_date("50.45, 30.52 2024-03-10")[2].isoformat(), "2024-03-10")
+
+
 if __name__ == "__main__":
     unittest.main()
