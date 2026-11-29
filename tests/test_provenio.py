@@ -928,6 +928,45 @@ class VaultBackupUpdateTests(unittest.TestCase):
         self.assertEqual(VT.pick_asset(assets, True)["name"], "Provenio-3.7.0-portable.exe")
 
 
+class OnboardingAccessibilityTests(unittest.TestCase):
+    """3.7 (L): тур и учебный кейс, доступность, большие кейсы."""
+
+    def test_demo_case_is_offline_and_teaches(self):
+        import provenio_ui as U
+        r = U.demo_case()
+        c = r["id"]
+        self.assertTrue(r["name"].startswith("Учебный кейс"))
+        srcs = U.S.sources(c)
+        self.assertEqual(len(srcs), 4)
+        self.assertTrue(all(".example" in s["url"] or s["kind"] == "tool" for s in srcs))   # только зарезервированная зона
+        vals = {e["value"] for e in U.S.entities(c)}
+        self.assertIn("info@primer-group.example", vals)
+        self.assertTrue(any(x["kind"] == "conclusion" for x in U.S.chain(c)))
+        self.assertTrue(P.contradictions(U.S, c))                         # есть что найти
+        self.assertEqual(U.demo_case()["name"], r["name"] + " 2")         # второй — под другим именем
+
+    def test_accessibility_prefs(self):
+        import provenio_ui as U
+        out = U.save_prefs({"zoom": "1.3", "contrast": "high", "cvd": True, "tour_done": True})
+        self.assertEqual((out["zoom"], out["contrast"], out["cvd"]), ("1.3", "high", True))
+        with self.assertRaises(ValueError):
+            U.save_prefs({"zoom": "3"})
+        st = P.load_settings()
+        self.assertTrue(st["tour_done"])
+        U.save_prefs({"zoom": "1", "contrast": "normal", "cvd": False})
+        css = U.PAGE.split("<style>")[1].split("</style>")[0]
+        self.assertNotRegex(css.replace("--vh:calc(1vh", ""), r"(?<![\w.-])\d+vh\b")   # все vh — с учётом масштаба
+        for s in ('data-contrast="__CONTRAST__"', ':root[data-contrast=high]', "prefers-reduced-motion", "TYCVD", "function startTour(",
+                  "data-smore", "data-emore", "function applyZoom("):
+            self.assertIn(s, U.PAGE)
+
+    def test_guest_cannot_create_demo(self):
+        import provenio_collab as CO
+        s = new_store()
+        with self.assertRaises(CO.Denied):
+            CO.check(s, "demo_case", {}, {}, {"case": 1, "role": "editor", "token": "t"})
+
+
 class UITests(unittest.TestCase):
     def test_page_and_api(self):
         import threading
@@ -2039,7 +2078,8 @@ class InterfaceLangThemeTests(unittest.TestCase):
         st = P.load_settings()
         st["keys"]["shodan"] = "abcd1234"
         P.save_settings(st)
-        self.assertEqual(U.save_prefs({"lang": "en", "theme": "light"}), {"lang": "en", "theme": "light"})
+        out = U.save_prefs({"lang": "en", "theme": "light"})
+        self.assertEqual((out["lang"], out["theme"]), ("en", "light"))
         st2 = P.load_settings()
         self.assertEqual((st2["ui_lang"], st2["theme"], st2["keys"]["shodan"]), ("en", "light", "abcd1234"))
         with self.assertRaises(ValueError):
