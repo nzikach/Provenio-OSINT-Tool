@@ -38,6 +38,7 @@ if ($LASTEXITCODE -ne 0) { throw "Тесты не прошли — сборка 
     --add-data "assets\world-110m.json;assets" `
     --add-data "legal;legal" `
     --add-data "assets\provenio.png;assets" `
+    --add-data "assets\i18n;assets\i18n" `
     --exclude-module tkinter `
     --exclude-module unittest `
     --collect-all webview `

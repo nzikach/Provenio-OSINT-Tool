@@ -21,3 +21,6 @@ Thumbs.db
 
 installer/TERMS.txt
 promo/
+
+# Кэш машинного перевода (tools/i18n_update.py)
+tools/i18n/mt_*.json

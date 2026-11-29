@@ -1,0 +1,16 @@
+{
+"Граф": "Graphe", "Граф связей": "Graphe des liens", "Картинка графа": "Image du graphe", "Картинка графа PNG": "Image du graphe (PNG)",
+"Журнал": "Journal", "Журнал ИИ": "Journal IA", "Журнал пуст": "Le journal est vide", "Журнал цел": "Le journal est intact",
+"Тема": "Thème", "Тёмная": "Sombre", "Светлая": "Clair", "Как в системе": "Système", "Интерфейс": "Interface", "Язык": "Langue",
+"Меняется сразу. Перевод интерфейса машинный; отчёты и юридические документы остаются на русском.": "S'applique immédiatement. La traduction de l'interface est automatique ; les rapports et documents juridiques restent en russe.",
+"В кейс": "Au dossier", "Всё в кейс": "Tout au dossier", "В цепочку": "Dans la chaîne", "Сохранено в кейс": "Enregistré dans le dossier",
+"Кейс": "Dossier", "Кейсы": "Dossiers", "Новый кейс": "Nouveau dossier", "Создать кейс": "Créer un dossier",
+"Все инструменты": "Tous les outils", "Хронология": "Chronologie",
+"Находка": "Découverte", "Находок": "Découvertes", "Новых находок": "Nouvelles découvertes", "Хостов": "Hôtes",
+"Архивировать": "Archiver", "Можно доверять": "Fiable", "Снимки": "Captures", "Снимки:": "Captures :",
+"Легенды аналитика": "Identités de l'analyste", "Когнитивные искажения": "Biais cognitifs",
+"Наблюдения": "Surveillances", "Наблюдение": "Surveillance", "Дорожки": "Couloirs", "Изменить шаг": "Modifier l'étape",
+"Погода": "Météo", "Команды": "Commandes", "Значение": "Valeur", "Совпадения": "Correspondances",
+"Цепочка": "Chaîne", "Глобус": "Globe", "Утечки": "Fuites", "Сравнить": "Comparer",
+"Войти": "Se connecter", "Выйти": "Se déconnecter", "из": "sur", "Самолёты": "Avions"
+}

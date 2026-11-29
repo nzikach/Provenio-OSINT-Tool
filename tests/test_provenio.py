@@ -1796,5 +1796,56 @@ class TeamTests(unittest.TestCase):
         self.assertFalse(U.reviewer_ok("chain", {"action": "delete", "id": 1}))
 
 
+class InterfaceLangThemeTests(unittest.TestCase):
+    """3.6: язык интерфейса и светлая/тёмная тема."""
+
+    def test_prefs_saved_without_touching_keys(self):
+        import provenio_ui as U
+        st = P.load_settings()
+        st["keys"]["shodan"] = "abcd1234"
+        P.save_settings(st)
+        self.assertEqual(U.save_prefs({"lang": "en", "theme": "light"}), {"lang": "en", "theme": "light"})
+        st2 = P.load_settings()
+        self.assertEqual((st2["ui_lang"], st2["theme"], st2["keys"]["shodan"]), ("en", "light", "abcd1234"))
+        with self.assertRaises(ValueError):
+            U.save_prefs({"lang": "xx"})
+        with self.assertRaises(ValueError):
+            U.save_prefs({"theme": "neon"})
+        U.save_prefs({"lang": "", "theme": "dark"})
+
+    def test_language_packs_are_valid(self):
+        import provenio_ui as U
+        self.assertEqual(U.lang_pack("ru"), b"{}")
+        codes = [c for c in U.available_langs() if c != "ru"]
+        self.assertTrue({"en", "es", "fr", "pt"} <= set(codes), codes)
+        run = re.compile(r"[А-Яа-яЁё][А-Яа-яЁё ,;«»()\-–—]*[А-Яа-яЁё»)]|[А-Яа-яЁё]")
+        for c in codes:
+            d = json.loads(U.lang_pack(c))
+            self.assertGreater(len(d), 3000, c)
+            for k in ("Настройки", "Кейсы", "Источники", "Сущности"):
+                self.assertIn(k, d, c)
+            self.assertNotIn("Настройки", d.values())
+        en = json.loads(U.lang_pack("en"))
+        self.assertEqual(en["Граф"], "Graph")
+        self.assertEqual(en["Тема"], "Theme")
+        # фрагменты с числами переводятся «прогонами»: каждый прогон должен быть в словаре
+        self.assertTrue(all(r in en for r in run.findall("Кейс 1 из 5")))
+        # RUN в странице и в скрипте обновления словарей — одно и то же выражение
+        self.assertIn(r"RUN=/[А-Яа-яЁё][А-Яа-яЁё ,;«»()\-–—]*[А-Яа-яЁё»)]|[А-Яа-яЁё]/g", U.PAGE)
+
+    def test_page_has_light_theme_and_language_hooks(self):
+        import provenio_ui as U
+        self.assertIn(":root[data-theme=light]{", U.PAGE)
+        self.assertIn("@media (prefers-color-scheme:light){:root[data-theme=system]{", U.PAGE)
+        self.assertNotIn("/*LIGHT*/", U.PAGE)
+        self.assertIn('data-theme="__THEME__"', U.PAGE)
+        self.assertIn('.filter(l=>"__AVAIL__"', U.PAGE)
+        for s in ('id="stheme"', 'langSelect("slang")', 'langSelect("alang","alang")', "function setLang(", "function setTheme("):
+            self.assertIn(s, U.PAGE)
+        css = U.PAGE.split("<style>")[1].split("</style>")[0]
+        self.assertNotIn("rgba(13,13,13", css)          # полупрозрачные панели берут цвет из темы
+        self.assertEqual({c for c, _ in U.LANGS} >= {"ru", "en", "es", "de", "fr", "zh", "ar"}, True)
+
+
 if __name__ == "__main__":
     unittest.main()

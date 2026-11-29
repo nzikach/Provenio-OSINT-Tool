@@ -38,7 +38,7 @@ import urllib.error
 from html.parser import HTMLParser
 
 APP_NAME = "Provenio"
-APP_VERSION = "3.5.0"
+APP_VERSION = "3.6.0"
 FROZEN = getattr(sys, "frozen", False)
 BASE_DIR = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 # каталог с ресурсами (в exe PyInstaller распаковывает их во временную папку)
@@ -1915,7 +1915,7 @@ SECRET_KEYS = ("shodan", "virustotal", "abuseipdb", "urlscan", "otx", "github", 
 OPTIONS = {"capture_screenshot": True, "capture_pdf": False, "tsa_enabled": True, "tsa_url": "",
            "check_updates": False, "ai_model": "claude-opus-5-5", "ots_enabled": True,
            "stealth_ua": False, "gentle": False, "break_min": "", "translate_url": "",
-           "ollama_url": "", "ollama_model": ""}
+           "ollama_url": "", "ollama_model": "", "ui_lang": "", "theme": "dark"}
 
 
 def load_settings():

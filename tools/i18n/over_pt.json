@@ -1,0 +1,15 @@
+{
+"Граф": "Grafo", "Граф связей": "Grafo de vínculos", "Картинка графа": "Imagem do grafo", "Картинка графа PNG": "Imagem do grafo (PNG)",
+"Журнал": "Registro", "Журнал ИИ": "Registro de IA", "Журнал пуст": "O registro está vazio", "Журнал цел": "O registro está íntegro",
+"Тема": "Tema", "Тёмная": "Escuro", "Светлая": "Claro", "Как в системе": "Sistema", "Интерфейс": "Interface", "Язык": "Idioma",
+"Меняется сразу. Перевод интерфейса машинный; отчёты и юридические документы остаются на русском.": "Aplica-se na hora. A tradução da interface é automática; relatórios e documentos legais continuam em russo.",
+"В кейс": "Ao caso", "Всё в кейс": "Tudo ao caso", "В цепочку": "Na cadeia", "Сохранено в кейс": "Salvo no caso",
+"Все инструменты": "Todas as ferramentas", "Хронология": "Linha do tempo",
+"Находка": "Achado", "Находок": "Achados", "Новых находок": "Novos achados", "Хостов": "Hosts",
+"Архивировать": "Arquivar", "Можно доверять": "Confiável", "Снимки": "Capturas", "Снимки:": "Capturas:",
+"Легенды аналитика": "Identidades do analista", "Когнитивные искажения": "Vieses cognitivos",
+"Наблюдения": "Monitoramentos", "Наблюдение": "Monitoramento", "Дорожки": "Faixas", "Изменить шаг": "Editar etapa",
+"Погода": "Clima", "Команды": "Comandos", "Значение": "Valor", "Совпадения": "Correspondências",
+"Цепочка": "Cadeia", "Цепочка расследования": "Cadeia da investigação", "Глобус": "Globo", "Утечки": "Vazamentos", "Сравнить": "Comparar",
+"Войти": "Entrar", "Выйти": "Sair", "из": "de", "Самолёты": "Aeronaves"
+}
