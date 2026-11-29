@@ -753,6 +753,90 @@ class CollabTests(unittest.TestCase):
         self.assertFalse(U.collab_admin({})["on"])
 
 
+class SearchTrashReportTests(unittest.TestCase):
+    """3.7 (J): поиск по всем кейсам, корзина, отчёт на языке интерфейса."""
+
+    def _src(self, s, c, text, title="Страница"):
+        dg, fn = s._save_snapshot(f"<p>{text}</p>".encode(), "html")
+        sid = s.db.execute("INSERT INTO sources(case_id,url,final_url,fetched,status,title,sha256,size,snapshot,kind,ctype) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (c, "https://a.example/", "https://a.example/", "2026-01-11 10:00:00 UTC",
+                                                            "OK 200", title, dg, 24, fn, "web", "text/html")).lastrowid
+        s.db.commit()
+        return sid
+
+    def test_search_across_cases(self):
+        s = new_store()
+        a, b = s.add_case("Первый"), s.add_case("Второй")
+        self._src(s, a, "Встреча назначена в Казани у фонтана")
+        sid = self._src(s, b, "Казань упоминается и здесь")
+        s._link_entities(b, sid, {("email", "kazan@example.org")})
+        s.chain_add(a, "note", "Проверить казанский адрес")
+        s.db.commit()
+        r = s.search("казан")
+        self.assertEqual({x["case_name"] for x in r}, {"Первый", "Второй"})
+        self.assertTrue(any("\x02" in x["snippet"] for x in r if x["kind"] == "source"))
+        self.assertTrue(any(x["kind"] == "step" for x in r))
+        self.assertEqual(s.search("x"), [])                                 # слишком короткий запрос
+        s.delete_source(sid)
+        self.assertFalse(any(x["kind"] == "source" and x["case"] == b for x in s.search("казан")))
+
+    def test_trash_restores_source_even_if_id_reused(self):
+        s = new_store()
+        c = s.add_case("Корзина")
+        sid = self._src(s, c, "x")
+        s._link_entities(c, sid, {("email", "a@example.org")})
+        s.add_attachment(sid, "screenshot", b"\x89PNG\r\n\x1a\nxx", "png")
+        s.db.commit()
+        s.delete_source(sid)
+        self.assertEqual((s.sources(c), s.entities(c)), ([], []))
+        newer = self._src(s, c, "y", "Новая")                               # номер мог достаться новому источнику
+        tid = s.trash(c)[0]["id"]
+        s.restore(tid)
+        titles = sorted(x["title"] for x in s.sources(c))
+        self.assertEqual(titles, ["Новая", "Страница"])
+        back = next(x for x in s.sources(c) if x["title"] == "Страница")
+        self.assertIn(back["id"], s.entities(c)[0]["src"] if "src" in s.entities(c)[0] else [l[1] for l in s.db.execute("SELECT entity_id, source_id FROM links")])
+        self.assertEqual(len(s.attachments(c).get(back["id"], [])), 1)
+        self.assertEqual(s.trash(c), [])
+        self.assertTrue(any(x["id"] == newer for x in s.sources(c)))
+        st = s.chain_add(c, "note", "шаг")
+        ch = s.chain_add(c, "note", "продолжение", parent_id=st)
+        s.chain_delete(st)
+        s.restore(s.trash(c)[0]["id"])
+        self.assertEqual(next(x for x in s.chain(c) if x["id"] == ch)["parent_id"], st)
+        s.chain_delete(st)
+        s.trash_purge(c)
+        self.assertEqual(s.trash(c), [])
+
+    def test_report_translation_keeps_case_data(self):
+        import provenio_ui as U
+        D = {"Отчёт": "Report", "Источники": "Sources", "из": "of"}
+        html_in = ('<style>h1:before{content:"Отчёт"}</style><h1>Отчёт</h1><p>Источники</p><p>3 из 5</p>'
+                   '<p>Операция «Фантом»</p><script>var x="Отчёт"</script>')
+        out = U.tr_markup(D, html_in)
+        self.assertIn("<h1>Report</h1>", out)
+        self.assertIn("<p>Sources</p>", out)
+        self.assertIn("<p>3 of 5</p>", out)
+        self.assertIn("<p>Операция «Фантом»</p>", out)                  # данные кейса не переводятся
+        self.assertIn('content:"Отчёт"', out)
+        self.assertIn('var x="Отчёт"', out)
+        self.assertIsNone(U.lang_dict("ru"))
+        en = U.lang_dict("en")
+        self.assertEqual(en["Источники"], "Sources")
+        if "es" in U.available_langs():
+            self.assertIn("Источники", U.lang_dict("es"))
+
+    def test_guest_cannot_search_or_purge(self):
+        import provenio_collab as CO
+        s = new_store()
+        c = s.add_case("Г")
+        sess = {"case": c, "role": "editor", "token": "t"}
+        for path, body in (("search", {}), ("trash", {"action": "purge", "case": c}), ("backup", {})):
+            with self.assertRaises(CO.Denied):
+                CO.check(s, path, {}, body, sess)
+        self.assertEqual(CO.check(s, "trash", {"case": [str(c)]}, {}, sess), c)
+
+
 class UITests(unittest.TestCase):
     def test_page_and_api(self):
         import threading

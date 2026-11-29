@@ -141,9 +141,16 @@ def report_extras(store, case):
     return "".join(parts)
 
 
+TR = None   # 3.7: перевод отчёта на язык интерфейса (функция «разметка → разметка»), задаёт интерфейс
+
+
+def _tr(markup):
+    return TR(markup) if TR else markup
+
+
 def full_report(store, case, redact=False):
     out = P.build_report(store, case, extra_html=report_extras(store, case))
-    return redact_html(store, case["id"], out) if redact else out
+    return _tr(redact_html(store, case["id"], out) if redact else out)
 
 
 # ================================================================= скрытие персональных данных
@@ -218,6 +225,7 @@ class _Docx:
                + "".join(self.body) +
                '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1000" w:bottom="1134" '
                'w:left="1200" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>')
+        doc = _tr(doc)
         styles = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                   '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults>'
                   '<w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri" w:eastAsia="Calibri"/>'
@@ -385,4 +393,4 @@ document.getElementById("nx").onclick=()=>go(i+1);document.getElementById("pv").
     if redact:
         page = redact_html(store, cid, page).replace("<p><b>Персональные данные в этом отчёте скрыты.</b></p>", "")
     store.audit("slides_exported", case["name"])
-    return page.encode("utf-8")
+    return _tr(page).encode("utf-8")

@@ -675,6 +675,51 @@ def available_langs():
     return [c for c, _ in LANGS if c == "ru" or len(lang_pack(c)) > 2]
 
 
+_RUN = re.compile(r"[А-Яа-яЁё][А-Яа-яЁё ,;«»()\-–—]*[А-Яа-яЁё»)]|[А-Яа-яЁё]")
+_CYR = re.compile(r"[А-Яа-яЁё]")
+
+
+def lang_dict(code):
+    """Словарь языка с английским как запасным (как в интерфейсе)."""
+    if not code or code == "ru" or code not in available_langs():
+        return None
+    d = json.loads(lang_pack(code))
+    if code != "en":
+        d = {**json.loads(lang_pack("en")), **d}
+    return d or None
+
+
+def tr_text(D, s):
+    """Тот же алгоритм, что в странице: целая строка или все кириллические «прогоны» из словаря."""
+    if not D or not _CYR.search(s):
+        return s
+    k = " ".join(s.split())
+    if k in D:
+        return s[:len(s) - len(s.lstrip())] + D[k] + s[len(s.rstrip()):]
+    miss = []
+    out = _RUN.sub(lambda m: D.get(m.group(0)) or miss.append(1) or m.group(0), " ".join(s.split()))
+    return s if miss else out
+
+
+def tr_markup(D, s):
+    def one(m):
+        raw = html.unescape(m.group(1))
+        t = tr_text(D, raw)
+        return ">" + (html.escape(t, quote=False) if t != raw else m.group(1)) + "<"
+    parts = re.split(r"(<script[\s\S]*?</script>|<style[\s\S]*?</style>)", s)
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r">([^<>]*[А-Яа-яЁё][^<>]*)<", one, parts[i])
+    return "".join(parts)
+
+
+def report_translator(lang):
+    st = P.load_settings()
+    if st.get("report_ru"):
+        return None
+    D = lang_dict(lang if lang in LANG_CODES else (st.get("ui_lang") or ""))
+    return (lambda s: tr_markup(D, s)) if D else None
+
+
 def save_prefs(body):
     """Язык и тема интерфейса — без пересохранения ключей и прочих настроек."""
     st = P.load_settings()
@@ -1045,6 +1090,16 @@ def api(path, q, body):
         return labs_api(path, q, body)
     if path in ("ct", "ransom_watch"):
         return sec_api(path, body)
+    if path == "search":
+        return S.search(qv("q") or (body or {}).get("q", ""))
+    if path == "trash":
+        b = body or {}
+        if b.get("action") == "restore":
+            return S.restore(int(b["id"]))
+        if b.get("action") == "purge":
+            S.trash_purge(int(b["case"]), b.get("id"))
+            return {}
+        return S.trash(int(qv("case") or b.get("case")))
     if path == "collab_admin":
         return collab_admin(body)
     if path == "collab":
@@ -1357,7 +1412,11 @@ class Handler(BaseHTTPRequestHandler):
                 if CB.case_of_file(S, os.path.basename(urllib.parse.unquote(u.path[10:]))) != sess["case"]:
                     return self.out(403, {"error": "Недоступно гостю"})
             if u.path.startswith("/download/"):
-                data, ctype, fname = download(u.path[10:], (q.get("case") or q.get("id") or ["0"])[0])
+                RP.TR = report_translator((q.get("lang") or [""])[0])
+                try:
+                    data, ctype, fname = download(u.path[10:], (q.get("case") or q.get("id") or ["0"])[0])
+                finally:
+                    RP.TR = None
                 disp = "attachment" if not ctype.startswith("text/html") else "inline"
                 return self.out(200, data, ctype, [(
                     "Content-Disposition",
@@ -1931,6 +1990,12 @@ body.gentle .nogentle img,body.gentle .auth img{filter:none}
 .rvw{margin-top:6px}.rvbanner{position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:80;background:var(--warn);color:#111;font-size:12px;font-weight:600;padding:3px 14px;border-radius:0 0 8px 8px;text-align:center;max-width:90vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 body.reviewer #p-tools,body.reviewer .tab[data-t="tools"],body.reviewer #ssave,body.reviewer .capture{display:none}
 body.guest .hostonly{display:none!important}
+.toast.undo{display:flex;align-items:center;gap:12px}.toast.undo button{pointer-events:auto}
+.gsr{margin-top:12px;max-height:60vh;overflow:auto;display:flex;flex-direction:column;gap:14px}
+.gsc>b{font-size:13px}.gsi{display:grid;grid-template-columns:110px 1fr;gap:2px 10px;width:100%;text-align:left;background:none;border:1px solid var(--line);
+ border-radius:var(--r);padding:8px 10px;margin-top:6px;color:var(--tx);cursor:pointer;font:inherit}.gsi:hover{border-color:var(--hl);background:var(--raised)}
+.gsi .kind{grid-row:span 2;align-self:start}.gsi .gst{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gsi .gss{color:var(--mu);font-size:12px}
+mark{background:var(--warn);color:#111;border-radius:2px;padding:0 1px}
 .peers{display:inline-flex;gap:0}.peer{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font:600 12px var(--font);
  background:var(--pc);color:#111;border:2px solid var(--bg);margin-left:-6px;cursor:default}.peer:first-child{margin-left:0}
 .pdot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--pc);margin-right:6px;vertical-align:middle;box-shadow:0 0 0 2px var(--bg)}
@@ -2414,6 +2479,34 @@ async function api(p,b){const r=await fetch("/api/"+p,{method:b?"POST":"GET",hea
  if(r.status===401&&!p.startsWith("auth/")){showAuth();throw new Error("Войдите в аккаунт")}if(!r.ok)throw new Error(j.error||r.status);return j}
 function toast(m,k){const t=document.createElement("div");t.className="toast "+(k||"");t.textContent=m;$("#toasts").append(t);
  setTimeout(()=>{t.classList.add("out");setTimeout(()=>t.remove(),400)},3600)}
+async function undoToast(m){if(!cur)return;let last;try{last=(await api("trash?case="+cur.id))[0]}catch(x){}
+ const t=document.createElement("div");t.className="toast ok undo";t.innerHTML=`<span>${esc(m)}</span><button class="ghost sm">Вернуть</button>`;$("#toasts").append(t);
+ const kill=()=>{t.classList.add("out");setTimeout(()=>t.remove(),400)};const tm=setTimeout(kill,9000);
+ t.querySelector("button").onclick=async()=>{clearTimeout(tm);kill();if(!last)return;try{await api("trash",{action:"restore",id:last.id});await refresh();if(tab==="chain")loadChain();toast("Возвращено","ok")}catch(x){toast(x.message,"bad")}}}
+async function openTrash(){if(!cur)return;let L;try{L=await api("trash?case="+cur.id)}catch(x){return toast(x.message,"bad")}
+ const KL={source:"источник",step:"шаг цепочки"};
+ const b=modal("Корзина",`<div class="hint">Удалённые источники (вместе со снимками, вложениями и сущностями) и шаги цепочки. Вернуть можно в любой момент, пока корзина не очищена.</div>
+  ${L.length?`<table class="t" style="margin-top:10px;width:100%"><thead><tr><th>Что</th><th>Название</th><th>Удалено</th><th></th></tr></thead><tbody>${L.map(x=>`<tr><td>${KL[x.kind]||x.kind}</td><td>${esc(x.label||"")}</td><td class="pmsg">${esc(x.ts)}</td>
+   <td style="white-space:nowrap"><button class="ghost sm" data-rs="${x.id}">Вернуть</button> <button class="ghost sm danger hostonly" data-pg="${x.id}">Удалить навсегда</button></td></tr>`).join("")}</tbody></table>
+   <div class="row hostonly" style="margin-top:12px"><button class="ghost danger" id="tpall">Очистить корзину</button></div>`:'<div class="empty" style="padding:24px"><b>Корзина пуста</b></div>'}`);
+ b.onclick=async e=>{const t=e.target;try{
+  if(t.dataset.rs){await api("trash",{action:"restore",id:+t.dataset.rs});await refresh();toast("Возвращено","ok");openTrash()}
+  if(t.dataset.pg&&confirm("Удалить навсегда? Вернуть будет нельзя.")){await api("trash",{action:"purge",case:cur.id,id:+t.dataset.pg});openTrash()}
+  if(t.id==="tpall"&&confirm("Очистить корзину кейса? Вернуть будет нельзя.")){await api("trash",{action:"purge",case:cur.id});openTrash()}}catch(x){toast(x.message,"bad")}}}
+async function openSearch(q0){const b=modal("Поиск по всем кейсам",`<label class="field">${ico("search")}<input id="gsq" placeholder="Слово, email, домен, фраза из страницы…" value="${esc(q0||"")}" aria-label="Поиск по всем кейсам"></label>
+  <div class="pmsg" style="margin-top:6px">Ищет в тексте сохранённых страниц, результатах инструментов, заметках, сущностях, цепочке и обсуждениях всех кейсов.</div><div id="gsr" class="gsr"></div>`);
+ const inp=b.querySelector("#gsq"),out=b.querySelector("#gsr");let tm=0;
+ const KL={source:"источник",entity:"сущность",step:"шаг цепочки",comment:"комментарий"};
+ const hl=s=>esc(s).replace(/\x02/g,"<mark>").replace(/\x03/g,"</mark>");
+ const run=async()=>{const q=inp.value.trim();if(q.length<2){out.innerHTML="";return}out.innerHTML='<div class="pmsg">Ищу…</div>';
+  try{const r=await api("search?q="+encodeURIComponent(q));const by={};r.forEach(x=>(by[x.case_name]=by[x.case_name]||[]).push(x));
+   out.innerHTML=r.length?Object.entries(by).map(([cn,xs])=>`<div class="gsc"><b>${esc(cn)}</b> <span class="pmsg">${xs.length}</span>${xs.map(x=>`<button class="gsi" data-c="${x.case}" data-k="${x.kind}" data-r="${x.ref}">
+    <span class="kind">${KL[x.kind]||x.kind}</span><span class="gst">${hl(x.title)}</span><span class="gss">${hl(x.snippet)}</span></button>`).join("")}</div>`).join(""):'<div class="pmsg" style="margin-top:10px">Ничего не найдено</div>'}
+  catch(x){out.innerHTML=`<div class="aerr">${esc(x.message)}</div>`}};
+ inp.oninput=()=>{clearTimeout(tm);tm=setTimeout(run,300)};setTimeout(()=>inp.focus(),30);if(q0)run();
+ out.onclick=async e=>{const it=e.target.closest(".gsi");if(!it)return;closeModal();const c=cases.find(x=>x.id===+it.dataset.c);
+  if(c&&(!cur||cur.id!==c.id)){cur=c;SEL=null;SEEN=null;renderCases();await refresh()}const k=it.dataset.k,r=+it.dataset.r;
+  if(k==="source"){SEL=r;setTab("src")}else if(k==="entity"){openDossier(r)}else if(k==="step"){setTab("chain")}else openDiscuss()}}
 function num(el,to){const f=+el.dataset.v||0;el.dataset.v=to;const t0=performance.now();
  (function s(t){const p=Math.min(1,(t-t0)/850),e=1-Math.pow(1-p,3);el.textContent=Math.round(f+(to-f)*e);if(p<1)requestAnimationFrame(s)})(t0)}
 function moveInk(){const b=$(".tab.on"),k=$("#ink");if(!b||!k)return;k.style.opacity=b.offsetParent?1:0;k.style.transform="translateY("+b.offsetTop+"px)"}
@@ -2428,7 +2521,8 @@ $$(".tab").forEach(b=>b.onclick=()=>setTab(b.dataset.t));
 const MORE=[["chain","Цепочка расследования"],["time","Хронология"],["audit","Журнал аудита"],["radar","IP-радар"],["leaks","Утечки"],["globe","Глобус"],["ct","CT-поток"],["labs","XSS-лаборатория"]];
 function moreMenu(x,y){showMenu(x,y,[["Разделы",null],...MORE.map(([t,l])=>[l,()=>setTab(t)]),["Кейс",null],
  ["Сравнить снимки",openCompare],["Проверить целостность",()=>$("#ver").click()],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Сценарии",openPlaybooks],["Гипотезы",openAch],["Якоря в блокчейне",openAnchors],
- ["ИИ-сводка",openAi],["Экспорт",()=>$("#rep").click()],["Обсуждение и задачи",()=>openDiscuss()],["Ещё",null],
+ ["ИИ-сводка",openAi],["Экспорт",()=>$("#rep").click()],["Обсуждение и задачи",()=>openDiscuss()],["Корзина",openTrash],["Ещё",null],
+ ...(GUEST?[]:[["Поиск по всем кейсам",()=>openSearch()]]),
  ...(GUEST?[]:[["Пересечения кейсов",openIntersections],["Мониторинг бренда",openBrand],["Совместная работа",openCollab],["Настройки",openSettings]]),["Документы",openDocs],["Выйти",logout]])}
 $("#mnav").onclick=e=>{const b=e.target.closest("button");if(!b)return;e.stopPropagation();
  if(b.dataset.t==="more"){const r=b.getBoundingClientRect();moreMenu(r.right-260,r.top-12)}else setTab(b.dataset.t)};
@@ -2554,7 +2648,7 @@ $("#p-src").onclick=async e=>{
   toast(r.changed?"Страница изменилась — сохранена новая версия":r.changed===false?"Изменений нет":"Не удалось проверить: "+r.status,r.changed?"ok":r.changed===false?"":"bad")}catch(x){toast(x.message,"bad")}refresh();return}
  if(b.classList.contains("vers")){openVersions(+b.dataset.id);return}
  if(b.dataset.r){await api("rel",{id:b.parentNode.dataset.id,reliability:+b.dataset.r});await refresh()}
- else if(b.classList.contains("del")){if(confirm("Удалить источник? Это попадёт в журнал аудита.")){await api("delete",{id:b.dataset.id});await refresh();toast("Источник удалён","ok")}}
+ else if(b.classList.contains("del")){if(confirm("Удалить источник? Его можно будет вернуть из корзины.")){await api("delete",{id:b.dataset.id});await refresh();undoToast("Источник удалён")}}
  else if(b.classList.contains("sha")&&b.dataset.c){navigator.clipboard&&navigator.clipboard.writeText(b.dataset.c);toast("SHA-256 скопирован","ok")}};
 $("#p-src").onchange=async e=>{if(e.target.classList.contains("note")){await api("note",{id:e.target.dataset.id,note:e.target.value});toast("Заметка сохранена","ok");refresh()}};
 
@@ -3289,13 +3383,13 @@ async function addUrls(){const list=$("#url").value.split(/[\s,]+/).filter(Boole
 $("#add").onclick=addUrls;$("#url").onkeydown=e=>{if(e.key==="Enter")addUrls()};
 $("#ver").onclick=async()=>{if(!cur)return;await refresh();const i=st.integrity;
  toast("Снимки: "+i.snap_ok+" целы, "+i.snap_bad+" нарушены. Журнал: "+(i.chain?"цел":"НАРУШЕН"),i.snap_bad||!i.chain?"bad":"ok")};
-function dl(kind){if(!cur)return;const a=document.createElement("a");a.href=`/download/${kind}?case=${cur.id}&t=${T}`;
+function dl(kind){if(!cur)return;const a=document.createElement("a");a.href=`/download/${kind}?case=${cur.id}&t=${T}&lang=${L10N.lang}`;
  if(kind==="report")a.target="_blank";else a.download="";document.body.append(a);a.click();a.remove();setTimeout(refresh,800)}
 $("#rep").onclick=e=>{e.stopPropagation();if(!cur)return toast("Сначала выберите кейс","bad");const r=e.currentTarget.getBoundingClientRect();
  showMenu(Math.max(8,r.right-300),r.bottom+6,[["Экспорт кейса",null],["Отчёт HTML (откроется в браузере)",()=>dl("report")],["Пакет кейса для коллеги (с подписью)",()=>dl("package")],["Импорт пакета кейса…",openImport],["Пакет доказательств ZIP",()=>dl("evidence")],["Веб-архив WARC (ReplayWeb.page, pywb)",()=>dl("warc")],
   ["Отчёт Word (полный)",()=>dl("docx")],["Справка Word (кратко)",()=>dl("docx_brief")],["Отчёт PDF",()=>dl("pdf")],
   ["Отчёт без персональных данных: HTML",()=>dl("report_redacted")],["Без персональных данных: Word",()=>dl("docx_redacted")],["Без персональных данных: PDF",()=>dl("pdf_redacted")],
-  ["Презентация цепочки (по шагам)",()=>window.open(`/download/slides?case=${cur.id}&t=${T}`,"_blank")],["Проверяемый отчёт HTML (сам себя проверяет)",()=>dl("verify")],["Якоря в блокчейне…",openAnchors],
+  ["Презентация цепочки (по шагам)",()=>window.open(`/download/slides?case=${cur.id}&t=${T}&lang=${L10N.lang}`,"_blank")],["Проверяемый отчёт HTML (сам себя проверяет)",()=>dl("verify")],["Якоря в блокчейне…",openAnchors],
   ["Весь кейс JSON",()=>dl("json")],["Сущности CSV (Excel)",()=>dl("csv")],["Граф связей",null],
   ["GEXF — для Gephi",()=>dl("gexf")],["GraphML — yEd, Gephi, Cytoscape",()=>dl("graphml")],["Таблица связей CSV — Maltego",()=>dl("edges")],
   ["Картинка графа PNG",exportPng]])};
@@ -3313,7 +3407,8 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
   <div class="sec" style="margin:0 0 12px"><b>Интерфейс</b>
    <div class="frow"><label>Язык</label>${langSelect("slang")}</div>
    <div class="frow"><label>Тема</label><div class="segs" id="stheme" style="justify-self:start">${[["dark","Тёмная"],["light","Светлая"],["system","Как в системе"]].map(([v,l])=>`<button type="button" data-v="${v}" class="${(document.documentElement.dataset.theme||"dark")===v?"on":""}">${l}</button>`).join("")}</div></div>
-   <div class="hint">Меняется сразу. Перевод интерфейса машинный; отчёты и юридические документы остаются на русском.</div></div>
+   ${chk("sreprus",s.report_ru,"Отчёты всегда на русском (иначе — на языке интерфейса)")}
+   <div class="hint">Меняется сразу. Перевод машинный; юридические документы остаются на русском.</div></div>
   <div class="frow"><label>Прокси: HTTP, SOCKS5 или Tor</label><input id="sproxy" placeholder="http://127.0.0.1:8080 или socks5h://127.0.0.1:9050" value="${esc(s.proxy)}"></div>
   <div class="row" style="gap:8px;margin:-2px 0 10px"><button class="ghost" id="stor" type="button">Tor Browser (9150)</button><button class="ghost" id="stor2" type="button">Служба Tor (9050)</button><button class="ghost" id="sopsec" type="button">Проверить анонимность</button></div>
   <div class="frow"><label>Таймаут запросов, с</label><input id="stime" type="number" min="5" max="120" value="${esc(s.timeout)}"></div>
@@ -3344,7 +3439,7 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
   const g=id=>b.querySelector(id);
   try{await api("settings",{proxy:g("#sproxy").value,timeout:+g("#stime").value||15,keys,ai_model:g("#smodel").value,
    capture_screenshot:g("#scap").checked,capture_pdf:g("#spdf").checked,tsa_enabled:g("#stsa").checked,ots_enabled:g("#sots").checked,tsa_url:g("#stsau").value,check_updates:g("#supd").checked,
-   stealth_ua:g("#sstealth").checked,gentle:g("#sgentle").checked,break_min:g("#sbreak").value,translate_url:g("#strurl").value,ollama_url:g("#sollama").value,ollama_model:g("#sollm").value});
+   stealth_ua:g("#sstealth").checked,report_ru:g("#sreprus").checked,gentle:g("#sgentle").checked,break_min:g("#sbreak").value,translate_url:g("#strurl").value,ollama_url:g("#sollama").value,ollama_model:g("#sollm").value});
    toast("Настройки сохранены","ok");closeModal();loadCare()}catch(x){toast(x.message,"bad")}};
  b.querySelector("#slang").onchange=async e=>{await setLang(e.target.value);savePrefs({lang:e.target.value})};
  b.querySelectorAll("#stheme button").forEach(x=>x.onclick=()=>{b.querySelectorAll("#stheme button").forEach(y=>y.classList.toggle("on",y===x));
@@ -3407,7 +3502,7 @@ $("#p-chain").onclick=async e=>{if(e.target.id==="chadd")return chainModal({pare
  if(a==="child")chainModal({parent:s.id});
  else if(a==="edit")chainModal(s);
  else if(a==="del"){if(!confirm("Удалить шаг? Его продолжения перейдут к предыдущему шагу. Это попадёт в журнал аудита."))return;
-  await api("chain",{action:"delete",id:s.id});loadChain()}
+  await api("chain",{action:"delete",id:s.id});loadChain();undoToast("Шаг удалён")}
  else if(a==="open")chainOpen(s)};
 {const _rc=renderChain;renderChain=function(){_rc();chainWeights()}}
 function chainOpen(s){const id=+s.ref;
@@ -3552,6 +3647,7 @@ const PAL_TABS=[["src","Источники"],["ents","Сущности"],["graph
 function palItems(){const it=[];PAL_TABS.forEach(([t,l])=>it.push({g:"Раздел",l,f:()=>setTab(t)}));
  [["Проверка фото",openPhotoCheck],["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Berkeley Protocol",openBerkeley],["Журнал передачи",openCustody],["Журнал ИИ",openAiLog],
   ["Когнитивные искажения",openBias],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Матрица гипотез",openAch],
+  ["Поиск по всем кейсам",()=>openSearch()],["Корзина",openTrash],["Обсуждение и задачи",()=>openDiscuss()],["Совместная работа",openCollab],
   ["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["ИИ-сводка",openAi],["Настройки",openSettings]].forEach(([l,f])=>it.push({g:"Окно",l,f}));
  [["Отчёт HTML","report"],["Отчёт Word","docx"],["Отчёт PDF","pdf"],["Без персональных данных: HTML","report_redacted"],["Веб-архив WARC","warc"],["Пакет доказательств ZIP","evidence"],["Пакет кейса с подписью","package"]].forEach(([l,k])=>it.push({g:"Экспорт",l,f:()=>dl(k)}));
  TOOLS.forEach(t=>it.push({g:"Инструмент · "+t.cat,l:t.tn,s:t.td,f:()=>goStep("tool:"+t.id)}));
@@ -3566,7 +3662,8 @@ function openPalette(){const b=modal("Команды",`<input id="pal" placehold
  b.querySelector("#pal").oninput=()=>{idx=0;draw()};
  b.querySelector("#pal").onkeydown=e=>{if(e.key==="ArrowDown"){idx=Math.min(shown.length-1,idx+1);draw();e.preventDefault()}if(e.key==="ArrowUp"){idx=Math.max(0,idx-1);draw();e.preventDefault()}if(e.key==="Enter"){run(idx);e.preventDefault()}};
  b.onclick=e=>{const p=e.target.closest("[data-pi]");if(p)run(+p.dataset.pi)};draw();setTimeout(()=>b.querySelector("#pal").focus(),30)}
-addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&!e.altKey&&(e.key==="k"||e.key==="K"||e.code==="KeyK")&&ME){e.preventDefault();openPalette()}});
+addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&!e.altKey&&(e.key==="k"||e.key==="K"||e.code==="KeyK")&&ME){e.preventDefault();openPalette()}
+ if((e.ctrlKey||e.metaKey)&&e.shiftKey&&e.code==="KeyF"&&ME&&!GUEST){e.preventDefault();openSearch()}});
 let TLMODE="list";
 const tlSwitch=()=>`<div class="tlsw" role="group" aria-label="Вид хронологии"><button class="ghost ${TLMODE!=="lanes"?"on":""}" data-tlm="list">Список</button><button class="ghost ${TLMODE==="lanes"?"on":""}" data-tlm="lanes">Дорожки</button></div>`;
 document.addEventListener("click",e=>{const b=e.target.closest("#tline [data-tlm]");if(b){TLMODE=b.dataset.tlm;renderTimeline()}});

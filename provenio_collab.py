@@ -240,11 +240,12 @@ def case_of_file(store, name):
 
 # Пути, которые гостю недоступны совсем (настройки, аккаунт хозяина, другие кейсы, ключи и деньги хозяина)
 DENY = {"case", "settings", "lan", "collab_admin", "portable", "open_data_dir", "perf", "puppets", "package_check",
-        "package_import", "update_check", "intersections", "ai_summary", "ct", "ransom_watch", "notifications"}
+        "package_import", "update_check", "intersections", "ai_summary", "ct", "ransom_watch", "notifications",
+        "search", "backup"}
 # Только чтение — доступно проверяющему
 READ = {"cases", "state", "timeline", "chain", "weights", "contradictions", "case_images", "berkeley", "mediacard",
         "bias", "ai_log", "custody", "info", "netmode", "taskbooks", "versions", "diff", "dossier", "job_status",
-        "anchors", "ach", "watches", "playbooks", "brand", "globe", "geopuzzle_features"}
+        "anchors", "ach", "watches", "playbooks", "brand", "globe", "geopuzzle_features", "trash"}
 ALWAYS = {"collab", "discuss", "review", "auth/logout", "auth/me", "blob"}
 
 
@@ -312,6 +313,11 @@ def check(store, path, q, body, sess, jobs=None):
         cases.append(case_of_step(store, body.get("step")))
     if base == "ai_log" and body.get("id"):
         cases.append(_one(store, "SELECT case_id FROM ai_log WHERE id=?", (int(body["id"]),)))
+    if base == "trash":
+        if body.get("action") == "purge":
+            raise Denied("Очищать корзину может только владелец кейса")
+        if body.get("id"):
+            cases.append(store.trash_case(body["id"]))
     if base == "anchor_check":
         cases.append(_one(store, "SELECT case_id FROM anchors WHERE id=?", (int(body.get("id") or 0),)))
     if not cases:
@@ -348,7 +354,7 @@ ACTIONS = {"add": "архивировал(а) страницу", "chain": "из�
            "mediacard": "заполнил(а) карточку медиа", "berkeley": "отметил(а) пункт Berkeley", "custody": "записал(а) передачу доказательств",
            "ach": "изменил(а) матрицу гипотез", "capture": "снял(а) скриншот", "save_video": "сохранил(а) видео",
            "globe_save": "сохранил(а) объект с глобуса", "bias": "ответил(а) на вопрос об искажениях",
-           "watches": "изменил(а) наблюдения", "taskbooks": "отметил(а) шаг плана", "restore": "вернул(а) из корзины"}
+           "watches": "изменил(а) наблюдения", "taskbooks": "отметил(а) шаг плана", "trash": "вернул(а) из корзины"}
 
 
 def color_for(token):

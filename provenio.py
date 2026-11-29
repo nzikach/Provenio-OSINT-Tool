@@ -595,6 +595,18 @@ class Store:
         for ext in sorted(ASSET_EXT):
             self.db.execute("UPDATE OR IGNORE entities SET type=? WHERE type=? AND lower(value) LIKE ?",
                             ("file", "email", "%." + ext))
+        # 3.7: корзина и поиск по всем кейсам
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS trash(id INTEGER PRIMARY KEY, case_id INTEGER, kind TEXT, label TEXT, data TEXT, ts TEXT);
+        CREATE TABLE IF NOT EXISTS search_seen(kind TEXT, ref INTEGER, sig TEXT, PRIMARY KEY(kind, ref));
+        """)
+        try:
+            self.db.executescript("CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5("
+                                  "case_id UNINDEXED, kind UNINDEXED, ref UNINDEXED, title, body, "
+                                  "tokenize='unicode61 remove_diacritics 2')")
+            self.fts = True
+        except sqlite3.Error:
+            self.fts = False                      # SQLite без FTS5 — ищем простым сравнением
         self.db.commit()
         self.db.seal()   # дальше — только параметризованные запросы (защита от SQL-инъекций)
 
@@ -839,6 +851,7 @@ class Store:
 
     def delete_source(self, sid):
         with self.lock:
+            self._to_trash_source(sid)
             self.db.execute("DELETE FROM links WHERE source_id=?", (sid,))
             self.db.execute("DELETE FROM monitors WHERE source_id=?", (sid,))
             self.db.execute("DELETE FROM attachments WHERE source_id=?", (sid,))
@@ -848,6 +861,161 @@ class Store:
             self.db.execute("DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM links)")
             self.db.commit()
             self.audit("source_deleted", f"id={sid}")
+
+    # --- 3.7: корзина
+    def _rows(self, sql, args):
+        return [dict(r) for r in self.db.execute(sql, args)]
+
+    def _to_trash_source(self, sid):
+        src = self.db.execute("SELECT * FROM sources WHERE id=?", (int(sid),)).fetchone()
+        if not src:
+            raise ValueError("Источник не найден")
+        src = dict(src)
+        links = self._rows("SELECT entity_id FROM links WHERE source_id=?", (sid,))
+        ents = self._rows("SELECT e.* FROM entities e JOIN links l ON l.entity_id=e.id WHERE l.source_id=?", (sid,))
+        data = {"source": src, "links": [x["entity_id"] for x in links], "entities": ents,
+                "monitor": self._rows("SELECT * FROM monitors WHERE source_id=?", (sid,)),
+                "attachments": self._rows("SELECT * FROM attachments WHERE source_id=?", (sid,)),
+                "children": [r[0] for r in self.db.execute("SELECT id FROM sources WHERE parent_id=?", (sid,))],
+                "marks": self._rows("SELECT * FROM marks WHERE case_id=? AND kind=? AND ref_id=?", (src["case_id"], "source", sid))}
+        self.db.execute("INSERT INTO trash(case_id,kind,label,data,ts) VALUES(?,?,?,?,?)",
+                        (src["case_id"], "source", src.get("title") or src["url"], json.dumps(data, ensure_ascii=False, default=str), now_iso()))
+
+    def _reinsert(self, table, row, keep_id=True):
+        """Вставляет строку обратно. Если её номер уже занят новой записью — под новым номером."""
+        row = dict(row)
+        if keep_id and "id" in row and self.db.execute(f"SELECT 1 FROM {table} WHERE id=?", (row["id"],)).fetchone():
+            row.pop("id")
+        cols = list(row)
+        cur = self.db.execute(f"INSERT OR IGNORE INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                              tuple(row[c] for c in cols))
+        return row.get("id") or cur.lastrowid
+
+    def trash(self, case_id):
+        with self.lock:
+            return [{"id": r["id"], "kind": r["kind"], "label": r["label"], "ts": r["ts"]}
+                    for r in self.db.execute("SELECT id,kind,label,ts FROM trash WHERE case_id=? ORDER BY id DESC", (int(case_id),))]
+
+    def trash_case(self, tid):
+        with self.lock:
+            r = self.db.execute("SELECT case_id FROM trash WHERE id=?", (int(tid),)).fetchone()
+        return r[0] if r else None
+
+    def restore(self, tid):
+        """Вернуть удалённый источник (со ссылками, вложениями и сущностями) или шаг цепочки."""
+        with self.lock:
+            t = self.db.execute("SELECT * FROM trash WHERE id=?", (int(tid),)).fetchone()
+            if not t:
+                raise ValueError("В корзине такого нет")
+            d = json.loads(t["data"])
+            if t["kind"] == "source":
+                sid = self._reinsert("sources", d["source"])
+                for e in d["entities"]:
+                    row = self.db.execute("SELECT id FROM entities WHERE case_id=? AND type=? AND value=?",
+                                          (e["case_id"], e["type"], e["value"])).fetchone()
+                    eid = row[0] if row else self._reinsert("entities", e)
+                    if e["id"] in d["links"]:
+                        self.db.execute("INSERT OR IGNORE INTO links(entity_id,source_id) VALUES(?,?)", (eid, sid))
+                for r in d["monitor"]:
+                    self._reinsert("monitors", dict(r, source_id=sid), keep_id=False)
+                for r in d["attachments"]:
+                    self._reinsert("attachments", {k: v for k, v in r.items() if k != "id"} | {"source_id": sid}, keep_id=False)
+                for r in d.get("marks") or []:
+                    self._reinsert("marks", {k: v for k, v in r.items() if k != "id"} | {"ref_id": sid}, keep_id=False)
+                for cid_ in d["children"]:
+                    self.db.execute("UPDATE sources SET parent_id=? WHERE id=?", (sid, cid_))
+                what = f"источник {sid}"
+            else:
+                sid = self._reinsert("chain", d["step"])
+                for k in d["children"]:
+                    self.db.execute("UPDATE chain SET parent_id=? WHERE id=?", (sid, k))
+                what = f"шаг {sid}"
+            self.db.execute("DELETE FROM trash WHERE id=?", (int(tid),))
+            self.db.commit()
+        self.audit("restored", f"кейс {t['case_id']}: {what} «{t['label']}»")
+        return {"kind": t["kind"], "case": t["case_id"]}
+
+    def trash_purge(self, case_id, tid=None):
+        with self.lock:
+            if tid:
+                self.db.execute("DELETE FROM trash WHERE id=? AND case_id=?", (int(tid), int(case_id)))
+            else:
+                self.db.execute("DELETE FROM trash WHERE case_id=?", (int(case_id),))
+            self.db.commit()
+        self.audit("trash_purged", f"кейс {case_id}" + (f", запись {tid}" if tid else ""))
+
+    # --- 3.7: поиск по всем кейсам
+    def _search_index(self):
+        """Дописывает в полнотекстовый индекс новые и изменённые источники; сущности, шаги и обсуждения — заново."""
+        with self.lock:
+            seen = {(r[0], r[1]): r[2] for r in self.db.execute("SELECT kind, ref, sig FROM search_seen")}
+            rows = self._rows("SELECT id, case_id, url, title, note, sha256, snapshot, ctype, kind FROM sources", ())
+        alive = set()
+        for s in rows:
+            sig = f"{s['sha256']}|{s['note']}|{s['title']}"
+            alive.add(s["id"])
+            if seen.get(("source", s["id"])) == sig:
+                continue
+            body = ""
+            try:
+                data = self.snapshot_bytes(s)
+                body = (data.decode("utf-8", "replace") if s.get("kind") == "tool" else snapshot_text(data or b"", s.get("ctype") or "text/html"))[:200000]
+            except Exception:
+                pass
+            with self.lock:
+                self.db.execute("DELETE FROM search_fts WHERE kind=? AND ref=?", ("source", s["id"]))
+                self.db.execute("INSERT INTO search_fts(case_id,kind,ref,title,body) VALUES(?,?,?,?,?)",
+                                (s["case_id"], "source", s["id"], f"{s['title'] or ''} {s['url']}", f"{s['note'] or ''}\n{body}"))
+                self.db.execute("INSERT OR REPLACE INTO search_seen(kind,ref,sig) VALUES(?,?,?)", ("source", s["id"], sig))
+        with self.lock:
+            for (k, ref) in [x for x in seen if x[0] == "source" and x[1] not in alive]:
+                self.db.execute("DELETE FROM search_fts WHERE kind=? AND ref=?", (k, ref))
+                self.db.execute("DELETE FROM search_seen WHERE kind=? AND ref=?", (k, ref))
+            for k in ("entity", "step", "comment"):
+                self.db.execute("DELETE FROM search_fts WHERE kind=?", (k,))
+            self.db.executemany("INSERT INTO search_fts(case_id,kind,ref,title,body) VALUES(?,?,?,?,?)",
+                                [(r[0], "entity", r[1], r[2], r[3]) for r in self.db.execute("SELECT case_id, id, value, type FROM entities")])
+            self.db.executemany("INSERT INTO search_fts(case_id,kind,ref,title,body) VALUES(?,?,?,?,?)",
+                                [(r[0], "step", r[1], r[2], r[3] or "") for r in self.db.execute("SELECT case_id, id, title, note FROM chain")])
+            com = []
+            for r in self.db.execute("SELECT case_id, value FROM kv WHERE key=?", ("discuss",)):
+                try:
+                    for i, c in enumerate(json.loads(r[1]).get("comments") or []):
+                        com.append((r[0], "comment", i, c.get("author", ""),
+                                    c.get("text", "") + "\n" + "\n".join(x.get("text", "") for x in c.get("replies") or [])))
+                except (ValueError, AttributeError):
+                    pass
+            self.db.executemany("INSERT INTO search_fts(case_id,kind,ref,title,body) VALUES(?,?,?,?,?)", com)
+            self.db.commit()
+
+    def search(self, text, limit=100):
+        """Поиск по всем кейсам: снимки и результаты инструментов, заметки, сущности, цепочка, обсуждения."""
+        words = [w for w in re.findall(r"[\w@.\-:/]+", str(text or ""), re.U) if len(w) >= 2][:8]
+        if not words:
+            return []
+        names = {c["id"]: c["name"] for c in self.cases()}
+        out = []
+        if self.fts:
+            self._search_index()
+            q = " ".join('"' + w.replace('"', "") + '"*' for w in words)
+            with self.lock:
+                rows = self.db.execute("SELECT case_id, kind, ref, title, snippet(search_fts, 4, ?, ?, ?, 14), "
+                                       "snippet(search_fts, 3, ?, ?, ?, 10) FROM search_fts WHERE search_fts MATCH ? "
+                                       "ORDER BY rank LIMIT ?",
+                                       ("\x02", "\x03", "…", "\x02", "\x03", "…", q, int(limit))).fetchall()
+            for r in rows:
+                out.append({"case": r[0], "case_name": names.get(r[0], "?"), "kind": r[1], "ref": r[2],
+                            "title": r[3][:200], "snippet": (r[4] if "\x02" in (r[4] or "") else r[5]) or ""})
+        else:
+            like = "%" + words[0] + "%"
+            with self.lock:
+                for r in self.db.execute("SELECT case_id, id, title, url FROM sources WHERE title LIKE ? OR url LIKE ? OR note LIKE ? LIMIT ?",
+                                         (like, like, like, int(limit))):
+                    out.append({"case": r[0], "case_name": names.get(r[0], "?"), "kind": "source", "ref": r[1],
+                                "title": r[2] or r[3], "snippet": r[3]})
+                for r in self.db.execute("SELECT case_id, id, value, type FROM entities WHERE value LIKE ? LIMIT ?", (like, int(limit))):
+                    out.append({"case": r[0], "case_name": names.get(r[0], "?"), "kind": "entity", "ref": r[1], "title": r[2], "snippet": r[3]})
+        return out
 
     # --- 3.5: разметка, слияние сущностей, копии текста
     MARKS = ("reviewed", "important", "discarded")
@@ -1061,6 +1229,10 @@ class Store:
     def chain_delete(self, sid):
         with self.lock:
             step = self._chain_step(sid)
+            full = dict(self.db.execute("SELECT * FROM chain WHERE id=?", (sid,)).fetchone())
+            kids = [r[0] for r in self.db.execute("SELECT id FROM chain WHERE parent_id=?", (sid,))]
+            self.db.execute("INSERT INTO trash(case_id,kind,label,data,ts) VALUES(?,?,?,?,?)",
+                            (full["case_id"], "step", full["title"], json.dumps({"step": full, "children": kids}, ensure_ascii=False), now_iso()))
             self.db.execute("UPDATE chain SET parent_id=? WHERE parent_id=?", (step["parent_id"], sid))
             self.db.execute("DELETE FROM chain WHERE id=?", (sid,))
             self.db.commit()
@@ -1915,7 +2087,7 @@ SECRET_KEYS = ("shodan", "virustotal", "abuseipdb", "urlscan", "otx", "github", 
 OPTIONS = {"capture_screenshot": True, "capture_pdf": False, "tsa_enabled": True, "tsa_url": "",
            "check_updates": False, "ai_model": "claude-opus-5-5", "ots_enabled": True,
            "stealth_ua": False, "gentle": False, "break_min": "", "translate_url": "",
-           "ollama_url": "", "ollama_model": "", "ui_lang": "", "theme": "dark"}
+           "ollama_url": "", "ollama_model": "", "ui_lang": "", "theme": "dark", "report_ru": False}
 
 
 def load_settings():
