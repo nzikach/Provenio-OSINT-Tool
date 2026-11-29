@@ -2087,7 +2087,8 @@ SECRET_KEYS = ("shodan", "virustotal", "abuseipdb", "urlscan", "otx", "github", 
 OPTIONS = {"capture_screenshot": True, "capture_pdf": False, "tsa_enabled": True, "tsa_url": "",
            "check_updates": False, "ai_model": "claude-opus-5-5", "ots_enabled": True,
            "stealth_ua": False, "gentle": False, "break_min": "", "translate_url": "",
-           "ollama_url": "", "ollama_model": "", "ui_lang": "", "theme": "dark", "report_ru": False}
+           "ollama_url": "", "ollama_model": "", "ui_lang": "", "theme": "dark", "report_ru": False,
+           "backup_auto": True, "backup_dir": "", "backup_keep": "14"}
 
 
 def load_settings():

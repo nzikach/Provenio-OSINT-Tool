@@ -19,6 +19,8 @@ import time
 import traceback
 import urllib.error
 import urllib.parse
+import urllib.request
+import shutil
 import uuid
 import webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -52,7 +54,14 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-S = P.Store()
+import provenio_vault as VT  # 3.7: шифрование базы, бэкапы, обновление
+LOCKED = [False]
+if VT.locked_at_start():         # база зашифрована — до входа работаем на пустой временной базе
+    import tempfile as _tf
+    S = P.Store(os.path.join(_tf.mkdtemp(prefix="provenio_locked_"), "locked.db"), P.SNAP_DIR)
+    LOCKED[0] = True
+else:
+    S = P.Store()
 LOCK = S.lock
 TOKEN = secrets.token_urlsafe(24)       # токен страницы: до входа открывает только вход/регистрацию и документы
 SESSIONS = {}                            # токены сеансов после входа: {токен: {user, created}}, у гостей ещё guest, role, case
@@ -335,6 +344,7 @@ def monitor_loop():
                 S.check_monitor(sid, capture=capture_fn())
         except Exception:
             traceback.print_exc()
+        threading.Thread(target=auto_backup, daemon=True).start()
         if time.time() - last_brand > 120:
             last_brand = time.time()
             threading.Thread(target=brand_loop_once, daemon=True).start()
@@ -343,6 +353,181 @@ def monitor_loop():
 
 # ----------------------------------------------------------------- 3.7: совместная работа на расстоянии
 COLLAB = {"srv": None, "port": None}
+
+
+# ----------------------------------------------------------------- 3.7: шифрование, бэкапы, обновление
+def reopen_store():
+    global S, LOCK
+    with LOCK:
+        S.db.close()
+        S = P.Store()
+        LOCK = S.lock
+
+
+def vault_login(password):
+    """После входа: разблокировать ключ и, если база была только зашифрованной, расшифровать и открыть её."""
+    if not VT.enabled():
+        return
+    VT.unlock(password)
+    if LOCKED[0]:
+        VT.decrypt_db()
+        reopen_store()
+        LOCKED[0] = False
+
+
+def close_and_lock():
+    """При выходе: закрыть базу и зашифровать её (если шифрование включено)."""
+    if VT.enabled() and VT.unlocked() and not LOCKED[0]:
+        with LOCK:
+            S.db.close()
+            VT.encrypt_db()
+
+
+def vault_api(body):
+    body = body or {}
+    a = body.get("action")
+    if a in ("enable", "disable"):
+        ACC.login(current_user(), body.get("password"))           # пароль аккаунта — проверка
+        if a == "enable":
+            VT.enable(body.get("password"))
+            S.audit("db_encryption_on", "")
+        else:
+            VT.disable(body.get("password"))
+            S.audit("db_encryption_off", "")
+    return {"available": VT.available(), "enabled": VT.enabled(), "unlocked": VT.unlocked()}
+
+
+BACKUP = {"running": False}
+
+
+def backup_run(tag=""):
+    if BACKUP["running"]:
+        raise ValueError("Копия уже делается")
+    BACKUP["running"] = True
+    try:
+        r = VT.backup_now(S, tag)
+        S.audit("backup_created", r["name"])
+        return r
+    finally:
+        BACKUP["running"] = False
+
+
+def backup_restore(name):
+    global S, LOCK
+    db = VT.restore_db_bytes(name)                  # сначала проверяем копию
+    backup_run("restore")                           # текущее состояние — тоже в копию
+    with LOCK:
+        S.db.close()
+        tmp = P.DB_PATH + ".restore"
+        with open(tmp, "wb") as f:
+            f.write(db)
+        for p in (P.DB_PATH + "-wal", P.DB_PATH + "-shm"):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        os.replace(tmp, P.DB_PATH)
+        S = P.Store()
+        LOCK = S.lock
+    n = VT.restore_snapshots(S.snap_dir)
+    S.audit("backup_restored", f"{name}, возвращено снимков: {n}")
+    return {"restored": name, "snapshots": n}
+
+
+def backup_api(body):
+    body = body or {}
+    a = body.get("action")
+    if a == "now":
+        return start_custom("backup", "резервная копия", lambda job: backup_run(), saveable=False)
+    if a == "restore":
+        return backup_restore(str(body.get("name", "")))
+    if a == "open":
+        if os.name == "nt":
+            os.startfile(VT.backup_dir())
+        return {}
+    st = VT.backup_state()
+    return {"list": VT.backups(), "dir": VT.backup_dir(), "last": st.get("last"), "last_name": st.get("last_name"),
+            "running": BACKUP["running"], "encrypted": VT.enabled()}
+
+
+def auto_backup():
+    try:
+        if not LOCKED[0] and not BACKUP["running"] and VT.due():
+            backup_run()
+    except Exception:
+        traceback.print_exc()
+
+
+UPD = {"file": "", "installer": False, "version": ""}
+
+
+def _strict_get(url, max_bytes):
+    """Скачивание обновления только с проверкой TLS (без запасного режима)."""
+    import ssl
+    op = urllib.request.build_opener(*TL.proxy_handlers(None, ssl.create_default_context()))
+    req = urllib.request.Request(url, headers={"User-Agent": "Provenio/" + P.APP_VERSION, "Accept": "*/*"})
+    with op.open(req, timeout=60) as r:
+        data = r.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("Файл обновления слишком большой")
+    return data
+
+
+def update_install(job):
+    if not P.FROZEN:
+        raise ValueError("Обновление внутри программы работает в собранной версии. Из исходников: git pull")
+    job.note("Узнаю последнюю версию…")
+    rel = json.loads(_strict_get(f"https://api.github.com/repos/{X.REPO}/releases/latest", 2_000_000))
+    tag = str(rel.get("tag_name") or "").lstrip("v")
+    ver = lambda v: tuple(int(x) for x in re.findall(r"\d+", v)[:3])   # noqa: E731
+    if not tag or ver(tag) <= ver(P.APP_VERSION):
+        return {"uptodate": True, "version": P.APP_VERSION}
+    installed = os.path.exists(os.path.join(os.path.dirname(sys.executable), "unins000.exe"))
+    asset = VT.pick_asset(rel.get("assets") or [], portable=not installed)
+    sums_a = next((a for a in rel.get("assets") or [] if a.get("name") == "SHA256SUMS.txt"), None)
+    if not asset or not sums_a:
+        raise ValueError("В релизе нет нужного файла или контрольных сумм")
+    sums = VT.parse_sums(_strict_get(sums_a["browser_download_url"], 100_000).decode("utf-8", "replace"))
+    job.note(f"Скачиваю {asset['name']}…")
+    data = _strict_get(asset["browser_download_url"], 400_000_000)
+    got = hashlib.sha256(data).hexdigest()
+    if sums.get(asset["name"]) != got:
+        raise ValueError("Контрольная сумма не совпала — файл не используем")
+    d = os.path.join(P.DATA_DIR, "updates")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, os.path.basename(asset["name"]))
+    with open(path, "wb") as f:
+        f.write(data)
+    UPD.update(file=path, installer=installed, version=tag, sha256=got)
+    S.audit("update_downloaded", f"{asset['name']} sha256={got}")
+    return {"version": tag, "file": asset["name"], "sha256": got, "installer": installed}
+
+
+def update_run():
+    f = UPD.get("file")
+    if not f or not os.path.exists(f):
+        raise ValueError("Сначала скачайте обновление")
+    with open(f, "rb") as fh:
+        if hashlib.sha256(fh.read()).hexdigest() != UPD.get("sha256"):
+            raise ValueError("Файл обновления изменился после проверки")
+    if UPD["installer"]:
+        import subprocess
+        subprocess.Popen([f, "/SILENT", "/NOCANCEL", "/SUPPRESSMSGBOXES"], close_fds=True)
+        S.audit("update_started", UPD["version"])
+
+        def bye():
+            time.sleep(1.5)
+            try:
+                close_and_lock()
+            finally:
+                os._exit(0)
+        threading.Thread(target=bye, daemon=True).start()
+        return {"restarting": True}
+    dst = os.path.join(os.path.dirname(sys.executable), os.path.basename(f))
+    shutil.copy2(f, dst)
+    if os.name == "nt":
+        os.startfile(os.path.dirname(dst))
+    return {"portable": dst}
 
 
 def collab_start():
@@ -767,6 +952,7 @@ def auth_api(path, body, logged_in, guest=False):
         return new_session(user)
     if path == "auth/login":
         user = ACC.login(body.get("username"), body.get("password"))
+        vault_login(body.get("password"))
         S.audit("login", f"user={user['username']}")
         return new_session(user)
     if path == "legal":
@@ -783,6 +969,8 @@ def account_api(path, body, tok=""):
         return {}
     if path == "auth/password":
         ACC.change_password(body.get("old"), body.get("new"), body.get("new2"))
+        if VT.enabled():
+            VT.rewrap(body.get("old"), body.get("new"))
         S.audit("password_changed", f"user={current_user()}")
         for t in [t for t in SESSIONS if t != tok]:
             SESSIONS.pop(t, None)                       # смена пароля завершает остальные сеансы
@@ -811,6 +999,7 @@ def account_api(path, body, tok=""):
         SEC.RW.cfg.update({"keywords": [], "seen": {}, "last": 0})
         SESSIONS.clear()
         collab_stop()
+        VT.forget()
         return {"deleted": True, "left": failed}
     raise KeyError(path)
 
@@ -1090,6 +1279,14 @@ def api(path, q, body):
         return labs_api(path, q, body)
     if path in ("ct", "ransom_watch"):
         return sec_api(path, body)
+    if path == "vault":
+        return vault_api(body)
+    if path == "backup":
+        return backup_api(body)
+    if path == "update_install":
+        return start_custom("update", "Provenio", update_install, saveable=False)
+    if path == "update_run":
+        return update_run()
     if path == "search":
         return S.search(qv("q") or (body or {}).get("q", ""))
     if path == "trash":
@@ -1596,6 +1793,10 @@ def main():
                 threading.Event().wait()
             except KeyboardInterrupt:
                 pass
+    try:
+        close_and_lock()
+    except Exception:
+        traceback.print_exc()
     srv.shutdown()
 
 
@@ -3430,6 +3631,11 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
    <div class="frow"><label>Ollama: адрес</label><input id="sollama" placeholder="http://127.0.0.1:11434" value="${esc(s.ollama_url||"")}"></div>
    <div class="frow"><label>Ollama: модель</label><input id="sollm" placeholder="qwen2.5:7b (пусто — первая установленная)" value="${esc(s.ollama_model||"")}"></div>
    <div class="hint">Локальная модель работает на вашем компьютере: текст кейса никуда не отправляется.</div></div>
+  <div class="sec"><b>Резервные копии</b>${chk("sbak",s.backup_auto!==false,"Каждый день делать копию базы и настроек")}
+   <div class="frow"><label>Папка для копий</label><input id="sbakdir" placeholder="пусто — папка данных\\backups (лучше — другой диск или флешка)" value="${esc(s.backup_dir||"")}"></div>
+   <div class="frow"><label>Хранить копий</label><input id="sbakn" type="number" min="1" max="365" value="${esc(s.backup_keep||14)}"></div>
+   <div class="row" style="gap:8px"><button class="ghost" id="sbaknow" type="button">Копии и восстановление</button></div></div>
+  <div class="sec"><b>Шифрование базы</b><div class="hint" id="svault">…</div></div>
   <div class="sec"><b>Прочее</b>${chk("supd",s.check_updates,"Проверять обновления на GitHub при запуске")}</div>
   <div class="sec"><b>Портативный режим</b><div class="hint">${i.portable?"✓ Включён: данные хранятся в папке ProvenioData рядом с программой.":"Данные в профиле пользователя: "+esc(i.data_dir)}</div>
    ${i.portable?"":`<button class="ghost" id="sport" style="margin-top:6px">Перенести данные к программе (флешка)</button>`}</div>
@@ -3439,9 +3645,10 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
   const g=id=>b.querySelector(id);
   try{await api("settings",{proxy:g("#sproxy").value,timeout:+g("#stime").value||15,keys,ai_model:g("#smodel").value,
    capture_screenshot:g("#scap").checked,capture_pdf:g("#spdf").checked,tsa_enabled:g("#stsa").checked,ots_enabled:g("#sots").checked,tsa_url:g("#stsau").value,check_updates:g("#supd").checked,
-   stealth_ua:g("#sstealth").checked,report_ru:g("#sreprus").checked,gentle:g("#sgentle").checked,break_min:g("#sbreak").value,translate_url:g("#strurl").value,ollama_url:g("#sollama").value,ollama_model:g("#sollm").value});
+   stealth_ua:g("#sstealth").checked,report_ru:g("#sreprus").checked,backup_auto:g("#sbak").checked,backup_dir:g("#sbakdir").value,backup_keep:g("#sbakn").value,gentle:g("#sgentle").checked,break_min:g("#sbreak").value,translate_url:g("#strurl").value,ollama_url:g("#sollama").value,ollama_model:g("#sollm").value});
    toast("Настройки сохранены","ok");closeModal();loadCare()}catch(x){toast(x.message,"bad")}};
  b.querySelector("#slang").onchange=async e=>{await setLang(e.target.value);savePrefs({lang:e.target.value})};
+ b.querySelector("#sbaknow").onclick=()=>{closeModal();openBackups()};vaultBox(b.querySelector("#svault"));
  b.querySelectorAll("#stheme button").forEach(x=>x.onclick=()=>{b.querySelectorAll("#stheme button").forEach(y=>y.classList.toggle("on",y===x));
   setTheme(x.dataset.v);savePrefs({theme:x.dataset.v})});
  b.querySelector("#stor").onclick=()=>{b.querySelector("#sproxy").value="socks5h://127.0.0.1:9150"};
@@ -4003,7 +4210,20 @@ function phishView(d){const c=d.risk_score>=60?"var(--bad)":d.risk_score>=30?"va
 
 /* =================== ОБНОВЛЕНИЯ =================== */
 async function checkUpdates(){try{const s=await api("settings");if(!s.check_updates)return;const u=await api("update_check");
- if(u&&u.newer){const a=$("#updb");a.hidden=false;a.href=u.url;a.textContent="Доступна версия "+u.latest;toast("Вышла Provenio "+u.latest+" — ссылка слева внизу","ok")}}catch(x){}}
+ if(u&&u.newer){const a=$("#updb");a.hidden=false;a.href=u.url;a.textContent="Доступна версия "+u.latest;
+  a.onclick=e=>{e.preventDefault();openUpdate(u)};toast("Вышла Provenio "+u.latest+" — кнопка слева внизу","ok")}}catch(x){}}
+function openUpdate(u){const b=modal("Обновление Provenio",`<div class="hint" style="line-height:1.6">Сейчас ${esc(u.current)}, вышла <b>${esc(u.latest)}</b>.
+  Provenio скачает файл с GitHub, сверит его контрольную сумму из SHA256SUMS.txt и установит. Кейсы и настройки сохранятся.</div>
+  ${u.notes?`<div class="md" style="margin-top:10px;max-height:240px;overflow:auto;white-space:pre-wrap">${esc(u.notes)}</div>`:""}
+  <div class="row" style="gap:8px;margin-top:12px"><button class="btn" id="ugo">Скачать и установить</button><a class="ghost" href="${esc(u.url)}" target="_blank" rel="noopener">Страница релиза</a></div>
+  <div class="pmsg" id="umsg" style="margin-top:8px"></div>`);
+ b.querySelector("#ugo").onclick=async e=>{const t=e.target;t.classList.add("loading");const m=b.querySelector("#umsg");
+  try{const j=await api("update_install",{});let r;for(;;){await new Promise(z=>setTimeout(z,900));r=await api("job_status?id="+j.id);m.textContent=r.msg||"";if(r.state!=="running")break}
+   if(r.state!=="done")throw new Error(r.error||"Не удалось скачать");if(r.result.uptodate){m.textContent="У вас последняя версия";t.classList.remove("loading");return}
+   m.textContent=`Файл ${r.result.file} проверен (SHA-256 ${r.result.sha256.slice(0,12)}…).`;
+   t.classList.remove("loading");t.textContent=r.result.installer?"Установить и перезапустить":"Положить рядом с программой";
+   t.onclick=async()=>{try{const x=await api("update_run",{});if(x.restarting){m.textContent="Устанавливаю… Provenio закроется и откроется заново."}else{m.textContent="Новая версия лежит рядом: "+x.portable+". Закройте эту и запустите новую."}}catch(y){toast(y.message,"bad")}}}
+  catch(x){m.textContent="";toast(x.message,"bad");t.classList.remove("loading")}}}
 
 /* =================== ГЛОБУС =================== */
 const RAD=Math.PI/180,MU=398600.4418,RE=6378.137,J2=1.08263e-3;
@@ -4197,7 +4417,8 @@ async function showAuth(){if(GUEST)return guestJoin();
   box.querySelector("#ago").onclick=go;box.querySelector("#ap").onkeydown=e=>{if(e.key==="Enter")go()};
   box.querySelector("#aforgot").onclick=()=>{const m=modal("Забыли пароль?",`<div class="md"><p>Сервера и почты у Provenio нет, поэтому сбросить пароль письмом нельзя.</p>
    <p>Пароль защищает доступ к программе на этом устройстве. Если вы его забыли, закройте Provenio и удалите файл <code>account.json</code> в папке данных
-   (<code>%LOCALAPPDATA%\\Provenio</code>). При следующем запуске создайте аккаунт заново, кейсы останутся на месте.</p>
+   (<code>%LOCALAPPDATA%\\Provenio</code>). При следующем запуске создайте аккаунт заново, кейсы останутся на месте —
+   если не было включено шифрование базы: зашифрованные кейсы без пароля не открыть.</p>
    <p>Доступ к папке данных защищает ваша учётная запись Windows. Ключи API зашифрованы для неё же.</p></div>`);m.closest(".modal-bg").style.zIndex=95};
   setTimeout(()=>box.querySelector(st.username?"#ap":"#au").focus(),60)}
  box.onclick=e=>{const d=e.target.closest("[data-doc]");if(d){e.preventDefault();openDoc(d.dataset.doc)}
@@ -4599,6 +4820,32 @@ function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=perfor
   api("perf",{label,fps:Math.round(frames/(ms/1000)),worst_ms:Math.round(worst),slow_frames:slow,longtasks:lt.slice(0,15),tab,modal:modalOpen(),
    focus:document.hasFocus(),sources:st?st.sources.length:0,entities:st?st.entities.length:0,graph_nodes:G.nodes.length,globe:gl,
    screen:`${innerWidth}x${innerHeight}@${devicePixelRatio}`,ct:!!(window.CTT)}).catch(()=>{})})(t0)}
+/* =================== 3.7: РЕЗЕРВНЫЕ КОПИИ И ШИФРОВАНИЕ =================== */
+async function openBackups(){let s;try{s=await api("backup")}catch(x){return toast(x.message,"bad")}
+ const sz=n=>n>1048576?(n/1048576).toFixed(1)+" МБ":Math.max(1,Math.round(n/1024))+" КБ";
+ const b=modal("Резервные копии",`<div class="hint" style="line-height:1.6">Копия базы и настроек делается раз в день, пока Provenio открыт. Снимки страниц копируются в общую папку
+   один раз — они не меняются. ${s.encrypted?"Копии зашифрованы ключом базы.":"Включите шифрование базы, чтобы копии тоже шифровались."}</div>
+  <div class="row" style="gap:8px;margin:12px 0;flex-wrap:wrap"><button class="btn" id="bnow">Сделать копию сейчас</button><button class="ghost" id="bopen">Открыть папку</button>
+   <span class="pmsg">Папка: <code translate="no">${esc(s.dir)}</code>${s.last?" · последняя: "+new Date(s.last*1000).toLocaleString():""}</span></div>
+  ${s.list.length?`<table class="t" style="width:100%"><thead><tr><th>Копия</th><th>Размер</th><th></th></tr></thead><tbody>${s.list.map(x=>`<tr><td>${esc(x.created)}${x.name.includes("-restore")?' <span class="badge">до восстановления</span>':""}${x.encrypted?' <span class="badge">зашифрована</span>':""}</td>
+   <td>${sz(x.size)}</td><td><button class="ghost sm" data-rs="${esc(x.name)}">Восстановить</button></td></tr>`).join("")}</tbody></table>`:'<div class="empty" style="padding:20px"><b>Копий пока нет</b></div>'}`);
+ b.onclick=async e=>{const t=e.target;try{
+  if(t.id==="bopen")api("backup",{action:"open"});
+  if(t.id==="bnow"){t.classList.add("loading");const j=await api("backup",{action:"now"});let r;for(;;){await new Promise(z=>setTimeout(z,700));r=await api("job_status?id="+j.id);if(r.state!=="running")break}
+   if(r.state!=="done")throw new Error(r.error||"Не получилось");toast("Копия готова","ok");openBackups()}
+  if(t.dataset.rs&&confirm("Вернуть базу к этой копии? Текущее состояние сначала сохранится отдельной копией.")){t.classList.add("loading");
+   const r=await api("backup",{action:"restore",name:t.dataset.rs});toast(`Восстановлено, снимков возвращено: ${r.snapshots}`,"ok");closeModal();loadCases()}}
+  catch(x){toast(x.message,"bad");t.classList.remove("loading")}}}
+async function vaultBox(el){if(!el)return;let v;try{v=await api("vault")}catch(x){el.textContent=x.message;return}
+ if(!v.available){el.textContent="Доступно только в Windows.";return}
+ el.innerHTML=v.enabled?`<span style="color:var(--ok)">✓ Включено.</span> При выходе из Provenio база шифруется (AES-256-GCM) ключом от пароля аккаунта; без пароля её не открыть.
+   Снимки страниц хранятся отдельно и не шифруются — для полной защиты включите BitLocker.<div class="row" style="margin-top:6px"><button class="ghost" id="vdis" type="button">Выключить</button></div>`
+  :`База кейсов хранится открыто. Включите, чтобы при выходе её шифровал пароль аккаунта. <b>Если забудете пароль, кейсы будет не вернуть.</b>
+   <div class="row" style="margin-top:6px"><button class="ghost" id="ven" type="button">Включить шифрование</button></div>`;
+ el.onclick=async e=>{const a=e.target.id==="ven"?"enable":e.target.id==="vdis"?"disable":null;if(!a)return;
+  const pw=prompt(a==="enable"?"Пароль аккаунта (им будет защищена база):":"Пароль аккаунта, чтобы выключить шифрование:");if(!pw)return;
+  try{await api("vault",{action:a,password:pw});toast(a==="enable"?"Шифрование включено: база зашифруется при выходе":"Шифрование выключено","ok");vaultBox(el)}catch(x){toast(x.message,"bad")}}}
+
 /* =================== 3.7: СОВМЕСТНАЯ РАБОТА =================== */
 const ROLEL={editor:"Редактор",reviewer:"Проверяющий",owner:"Владелец"};
 async function openCollab(){let s;try{s=await api("collab_admin",{})}catch(x){return toast(x.message,"bad")}

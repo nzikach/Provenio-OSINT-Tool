@@ -9,6 +9,7 @@ import sys
 import re
 import sqlite3
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -835,6 +836,96 @@ class SearchTrashReportTests(unittest.TestCase):
             with self.assertRaises(CO.Denied):
                 CO.check(s, path, {}, body, sess)
         self.assertEqual(CO.check(s, "trash", {"case": [str(c)]}, {}, sess), c)
+
+
+class VaultBackupUpdateTests(unittest.TestCase):
+    """3.7 (K): шифрование базы паролем, резервные копии, обновление внутри программы."""
+
+    def setUp(self):
+        import provenio_vault as VT
+        self.VT = VT
+        self.d = tempfile.mkdtemp(prefix="pv_vault_")
+        self._old = (P.DATA_DIR, P.DB_PATH)
+        P.DATA_DIR, P.DB_PATH = self.d, os.path.join(self.d, "provenio.db")
+        VT.forget()
+
+    def tearDown(self):
+        P.DATA_DIR, P.DB_PATH = self._old
+        self.VT.forget()
+
+    def test_aes_gcm_nist_vector(self):
+        if not self.VT.available():
+            self.skipTest("только Windows")
+        ct, tag = self.VT._gcm(bytes(32), bytes(16), bytes(12), aad=b"")
+        self.assertEqual((ct.hex(), tag.hex()), ("cea7403d4d606b6e074ec5d3baf39d18", "d0d1c8a799996bf0265b98b5d48ab919"))
+
+    def test_encrypt_cycle_and_password_change(self):
+        VT = self.VT
+        if not VT.available():
+            self.skipTest("только Windows")
+        s = P.Store(P.DB_PATH, os.path.join(self.d, "snaps"))
+        s.add_case("Секретный кейс")
+        VT.enable("Pass-one-111")
+        self.assertTrue(VT.enabled())
+        s.db.close()
+        self.assertTrue(VT.encrypt_db())
+        self.assertFalse(os.path.exists(P.DB_PATH))
+        with open(VT.enc_path(), "rb") as f:
+            self.assertNotIn("Секретный".encode(), f.read())
+        self.assertTrue(VT.locked_at_start())
+        VT.forget()
+        with self.assertRaises(ValueError):
+            VT.unlock("wrong")
+        VT.rewrap("Pass-one-111", "Pass-two-222")
+        VT.forget()
+        with self.assertRaises(ValueError):
+            VT.unlock("Pass-one-111")
+        VT.unlock("Pass-two-222")
+        VT.decrypt_db()
+        s2 = P.Store(P.DB_PATH, os.path.join(self.d, "snaps"))
+        self.assertEqual([c["name"] for c in s2.cases()], ["Секретный кейс"])
+        s2.db.close()
+        VT.disable("Pass-two-222")
+        self.assertFalse(VT.enabled())
+        self.assertTrue(os.path.exists(P.DB_PATH))
+
+    def test_backup_and_restore_bytes(self):
+        VT = self.VT
+        s = P.Store(P.DB_PATH, os.path.join(self.d, "snaps"))
+        s.add_case("До копии")
+        s._save_snapshot(b"<p>snap</p>", "html")
+        r = VT.backup_now(s)
+        self.assertFalse(r["encrypted"])
+        self.assertEqual(r["snapshots_copied"], 1)
+        names = [b["name"] for b in VT.backups()]
+        self.assertEqual(names, [r["name"]])
+        db = VT.restore_db_bytes(r["name"])
+        self.assertTrue(db.startswith(b"SQLite format 3"))
+        with self.assertRaises(ValueError):
+            VT.read_backup("../provenio.db")
+        os.remove(os.path.join(s.snap_dir, os.listdir(s.snap_dir)[0]))
+        self.assertEqual(VT.restore_snapshots(s.snap_dir), 1)
+        s.db.close()
+        if VT.available():
+            VT.enable("Pass-one-111")
+            s3 = P.Store(P.DB_PATH, os.path.join(self.d, "snaps"))
+            time.sleep(1.1)                                   # имя копии — с точностью до секунды
+            r2 = VT.backup_now(s3)
+            self.assertTrue(r2["encrypted"] and r2["name"].endswith(".pvbak"))
+            self.assertTrue(VT.restore_db_bytes(r2["name"]).startswith(b"SQLite format 3"))
+            VT.forget()
+            with self.assertRaises(ValueError):
+                VT.read_backup(r2["name"])
+            s3.db.close()
+
+    def test_update_sums_and_assets(self):
+        VT = self.VT
+        sums = VT.parse_sums("ab" * 32 + "  Provenio-Setup-3.7.0.exe\n" + "cd" * 32 + " *Provenio-3.7.0-portable.exe\n")
+        self.assertEqual(sums["Provenio-Setup-3.7.0.exe"], "ab" * 32)
+        self.assertEqual(sums["Provenio-3.7.0-portable.exe"], "cd" * 32)
+        assets = [{"name": "Provenio-Setup-3.7.0.exe"}, {"name": "Provenio-3.7.0-portable.exe"}, {"name": "SHA256SUMS.txt"}]
+        self.assertEqual(VT.pick_asset(assets, False)["name"], "Provenio-Setup-3.7.0.exe")
+        self.assertEqual(VT.pick_asset(assets, True)["name"], "Provenio-3.7.0-portable.exe")
 
 
 class UITests(unittest.TestCase):
