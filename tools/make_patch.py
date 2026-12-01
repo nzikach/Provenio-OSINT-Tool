@@ -72,5 +72,9 @@ def build(out_dir=None):
 
 
 if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(errors="replace")   # консоль CI — cp1252
+    except (AttributeError, ValueError):
+        pass
     p, m = build()
-    print(p, os.path.getsize(p), "байт,", len(m["files"]), "файлов")
+    print(p, os.path.getsize(p), "bytes,", len(m["files"]), "files")
