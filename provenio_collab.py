@@ -243,11 +243,11 @@ DENY = {"case", "settings", "lan", "collab_admin", "portable", "open_data_dir", 
         "package_import", "update_check", "intersections", "ai_summary", "ct", "ransom_watch", "notifications",
         "search", "backup", "vault", "update_install", "update_run", "demo_case", "boot", "blind_compare"}
 # Слепой проверяющий не видит чужих выводов и их оценок
-BLIND_HIDE = {"weights", "dossier", "ach", "bias", "ai_log", "review", "trash", "taskbooks", "minds"}
+BLIND_HIDE = {"weights", "dossier", "ach", "bias", "ai_log", "review", "trash", "taskbooks", "minds", "persona"}
 BLIND_OK = {"collab", "blob", "qr", "auth/logout", "auth/me", "blind"}
 READ_EXTRA = {"qr"}
 # Только чтение — доступно проверяющему
-READ = {"cases", "state", "timeline", "chain", "weights", "minds", "contradictions", "case_images", "berkeley", "mediacard",
+READ = {"cases", "state", "timeline", "chain", "weights", "minds", "persona", "contradictions", "case_images", "berkeley", "mediacard",
         "bias", "ai_log", "custody", "info", "netmode", "taskbooks", "versions", "diff", "dossier", "job_status",
         "anchors", "ach", "watches", "playbooks", "brand", "globe", "geopuzzle_features", "trash"}
 ALWAYS = {"collab", "discuss", "review", "auth/logout", "auth/me", "blob", "qr"}

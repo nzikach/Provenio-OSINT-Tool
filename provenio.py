@@ -2083,7 +2083,7 @@ def _dpapi(data, protect):
 
 SECRET_KEYS = ("shodan", "virustotal", "abuseipdb", "urlscan", "otx", "github", "anthropic",
                "deepl", "libretranslate", "opensanctions", "companies_house", "opencorporates", "mapillary", "windy",
-               "etherscan")
+               "etherscan", "vk", "intelx", "wigle")
 OPTIONS = {"capture_screenshot": True, "capture_pdf": False, "tsa_enabled": True, "tsa_url": "",
            "check_updates": False, "ai_model": "claude-opus-5-5", "ots_enabled": True,
            "stealth_ua": False, "gentle": False, "break_min": "", "translate_url": "",

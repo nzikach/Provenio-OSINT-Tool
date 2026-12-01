@@ -2403,5 +2403,116 @@ class MindsTests(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)), [n for n in names if names.count(n) > 1])
 
 
+class PersonaTests(unittest.TestCase):
+    """3.9 (партия 4): человек за аккаунтами."""
+
+    def test_writing_style_and_layout_slips(self):
+        import provenio_persona as PS
+        r = PS.writing_style({"q": "ghbdtn , щас приду))) кто то звонил в 14.00..."})
+        self.assertIn("ghbdtn → привет", r["Ошибки раскладки"])
+        self.assertIn("«кто то» без дефиса", r["Привычки"])
+        same = PS.compare_texts("Привет , как дела ? щас буду))) кто то звонил", "Привет , ты где ? щас приеду))) кто то писал")
+        diff = PS.compare_texts("Привет , как дела ? щас буду))) кто то звонил", "Уважаемые коллеги. Сообщаю — встреча в 14:00. «Отчёт» готов.")
+        self.assertGreater(same["Сходство почерка, %"], diff["Сходство почерка, %"])
+
+    def test_self_facts_and_profile_meta(self):
+        import provenio_persona as PS
+        f = PS.self_facts("Мне 27, живу в Санкт-Петербург. Работаю в «Яндекс». he/him 🇷🇺 @ivan_dev")
+        self.assertEqual(f["Возраст"][0]["Значение"], "27")
+        self.assertEqual(f["Город"][0]["Значение"], "Санкт-Петербург")
+        self.assertEqual(f["Работа"][0]["Значение"], "Яндекс")
+        self.assertIn("@ivan_dev", f["Ники"][0]["Значение"])
+        m = PS.profile_meta('<title>X</title><meta property="og:title" content="Ivan"><meta content="Bio" name="description">')
+        self.assertEqual((m["Имя"], m["Описание"]), ("Ivan", "Bio"))
+
+    def test_mail_pattern(self):
+        import provenio_persona as PS
+        pers, c = PS.infer_pattern(["info@acme.com", "ivan.petrov@acme.com", "olga.kuz@acme.com", "x@other.com"], "acme.com")
+        self.assertEqual(pers, ["ivan.petrov", "olga.kuz"])
+        self.assertEqual(c.most_common(1)[0][0], "имя.фамилия")
+        self.assertIn("petr.sidorov", PS.apply_pattern("имя.фамилия", "Пётр", "Сидоров"))
+        s = new_store()
+        cid = s.add_case("Почта")
+        sid, _ = s.add_tool_result(cid, "x", "q", {"a": 1})
+        s._link_entities(cid, sid, [("email", "anna.lee@acme.com"), ("email", "bob.ray@acme.com")])
+        s.db.commit()
+        r = PS.mail_pattern_case(s, cid, "acme.com", "Иван Петров")
+        self.assertIn("ivan.petrov@acme.com", r["Вероятный адрес"])
+
+    def test_tg_id_age(self):
+        import provenio_persona as PS
+        self.assertTrue(PS.tg_id_age({"q": "123456789"})["Зарегистрирован примерно"].startswith("2015"))
+        self.assertEqual(PS.tg_id_age({"q": "6100000000 | 6000000000=2023-01-01; 6200000000=2023-03-01"})["Зарегистрирован примерно"], "2023-01")
+        self.assertIn("канала", PS.tg_id_age({"q": "-1001234567890"})["Итог"])
+
+    def test_smtp_talk_with_fake_server(self):
+        import socket
+        import threading
+        import provenio_persona as PS
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        def serve():
+            c, _ = srv.accept()
+            f = c.makefile("rb")
+            nl = bytes([13, 10])
+            c.sendall(b"220 test ESMTP" + nl)
+            while True:
+                ln = f.readline().decode().strip()
+                if not ln:
+                    break
+                if ln.startswith("EHLO"):
+                    c.sendall(b"250-test" + nl + b"250 OK" + nl)
+                elif ln.startswith("RCPT") and "real@" in ln:
+                    c.sendall(b"250 OK" + nl)
+                elif ln.startswith("RCPT"):
+                    c.sendall(b"550 no such user" + nl)
+                elif ln.startswith("QUIT"):
+                    c.sendall(b"221 bye" + nl)
+                    break
+                else:
+                    c.sendall(b"250 OK" + nl)
+            c.close()
+        threading.Thread(target=serve, daemon=True).start()
+        real, fake, log = PS._smtp_talk("127.0.0.1", "real@acme.com", "zzz@acme.com", timeout=5, port=port)
+        srv.close()
+        self.assertEqual((real, fake), (250, 550))
+        self.assertTrue(any("RCPT TO:<real@acme.com>" in x for x in log))
+        self.assertFalse(any("DATA" in x for x in log))          # письмо не отправляется
+
+    def test_smtp_refuses_behind_proxy_and_vk_needs_key(self):
+        import provenio_persona as PS
+        import provenio_tools as TT
+        old = dict(TT.SETTINGS)
+        try:
+            TT.SETTINGS["proxy"] = "socks5://127.0.0.1:9050"
+            with self.assertRaises(ValueError):
+                PS.smtp_check({"q": "a@example.com"})
+            TT.SETTINGS["proxy"] = ""
+            TT.SETTINGS["keys"] = {}
+            with self.assertRaises(ValueError):
+                PS.vk_profile({"q": "durov"})
+        finally:
+            TT.SETTINGS.clear()
+            TT.SETTINGS.update(old)
+
+    def test_same_person(self):
+        import provenio_persona as PS
+        s = new_store()
+        c = s.add_case("Один?")
+        a, _ = s.add_tool_result(c, "x", "a", {"t": 1})
+        b, _ = s.add_tool_result(c, "x", "b", {"t": 2})
+        s._link_entities(c, a, [("account", "github:ivanp"), ("email", "ivan@mail.example")])
+        s._link_entities(c, b, [("account", "twitter:ivanp_"), ("email", "ivan@mail.example")])
+        s.db.commit()
+        r = PS.same_person(s, c, "github:ivanp", "twitter:ivanp_")
+        self.assertGreaterEqual(r["Оценка «один человек», %"], 25)
+        self.assertTrue(any("ivan@mail.example" in x for x in r["За"]))
+        with self.assertRaises(ValueError):
+            PS.same_person(s, c, "github:ivanp", "nobody")
+
+
 if __name__ == "__main__":
     unittest.main()

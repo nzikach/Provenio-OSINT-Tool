@@ -38,6 +38,7 @@ import provenio_collab as CB  # 3.7: совместная работа над к
 import provenio_proof as PF  # 3.9: протокол осмотра, окно времени, TLS-свидетель, цитаты, отсутствие
 import provenio_web2 as WB  # 3.9: мультиракурс, стёртое, песочница, скрытые данные, первоисточник
 import provenio_minds as MN  # 3.9: живые выводы, слепая проверка, часовой пояс, ферма, белые пятна, послужной список
+import provenio_persona as PSN  # 3.9: удалённый профиль, хронология ника, почерк, самоописание, ящик, VK, Telegram ID, карты
 import provenio_qr as QR
 import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
 import provenio_ai_local as AL  # 3.5: локальная модель Ollama
@@ -1394,6 +1395,13 @@ def api(path, q, body):
         return [x for x in lst if x["author"] == who]
     if path == "blind_compare":
         return MN.blind_compare(S, int(qv("case")))
+    if path == "persona":
+        cid, kind = int(qv("case") or 0), qv("kind")
+        if kind == "same":
+            return PSN.same_person(S, cid, qv("a"), qv("b"))
+        if kind == "mail":
+            return PSN.mail_pattern_case(S, cid, qv("domain"), qv("name"))
+        raise ValueError("Неизвестный вид анализа")
     if path == "minds":
         cid, kind = int(qv("case") or 0), qv("kind")
         if kind == "tz":
@@ -2927,7 +2935,8 @@ $("#mmore").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingC
 $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
   ["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi],
-  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind]])};
+  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],
+  ["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -3330,6 +3339,15 @@ const TOOLS=[
  {id:"exposure",cat:"Информационная безопасность",tn:"Ваш цифровой след (самоаудит)",td:"Что любой узнает о вашей организации без взлома: почта, сайт, поддомены, порты и CVE, утечки, метаданные документов, архив. Оценка и чек-лист «что закрыть»",ph:"company.com  (и email через пробел)",wide:1},
  {id:"pattern",cat:"OSINT: люди",tn:"Ритм жизни",td:"Тепловая карта активности → часовой пояс, сон, будни/выходные, аномальные недели. github:ник · reddit:ник · bsky:handle · @user@instance (Mastodon) — или вставьте свои временные метки",ph:"github:torvalds  ·  или список дат/unix-времени",area:1,wide:1},
  {id:"magic",cat:"Утилиты",tn:"Магия декодирования (как CyberChef)",td:"Сам подберёт цепочку: base64/32/58, hex, URL, ROT/Цезарь, XOR с перебором ключа, gzip/zlib, Морзе, JWT… Ручной рецепт: первая строка «recipe: b64 > gunzip > xor:0x2a»",ph:"вставьте непонятную строку",area:1,wide:1,file:1},
+ {id:"profile_rebuild",cat:"Люди за аккаунтами",tn:"Реконструкция удалённого профиля",td:"Копии страницы профиля в Internet Archive: как менялись имя, описание и аватар, когда профиль исчез",ph:"https://x.com/nick или https://github.com/nick"},
+ {id:"nick_history",cat:"Люди за аккаунтами",tn:"Хронология ника",td:"Когда ник впервые и в последний раз попадал в архив на 18 площадках — где человек появился раньше всего",ph:"nickname"},
+ {id:"writing_style",cat:"Люди за аккаунтами",tn:"Почерк",td:"Ошибки раскладки, пунктуация, сленг, ё, тире и кавычки. Два текста через «|||» — сходство авторов",ph:"текст A ||| текст B"},
+ {id:"self_description",cat:"Люди за аккаунтами",tn:"Что человек сказал о себе",td:"Возраст, год рождения, город, работа, учёба, языки, семья, флаги и ссылки — из текста или страницы профиля, с цитатой",ph:"https://сайт/профиль или текст «о себе»"},
+ {id:"smtp_check",cat:"Люди за аккаунтами",tn:"Существует ли ящик",td:"Один вопрос почтовому серверу (RCPT) без отправки письма, с проверкой на «принимает всё». Идёт напрямую с вашего IP",ph:"user@example.com"},
+ {id:"email_pattern",cat:"Люди за аккаунтами",tn:"Шаблон почты компании",td:"Адреса с сайта и из ключей PGP → как строятся адреса на домене → вероятный адрес человека",ph:"example.com | Иван Петров | известный@адрес (необязательно)"},
+ {id:"vk_profile",cat:"Люди за аккаунтами",tn:"ВКонтакте",td:"Официальный API с вашим сервисным ключом: город, вузы, работа, связанные аккаунты, последний вход, дата регистрации",ph:"durov или https://vk.com/id1"},
+ {id:"tg_id_age",cat:"Люди за аккаунтами",tn:"Возраст аккаунта Telegram по ID",td:"Примерная дата появления ID пользователя по шкале; уточняется вашими точками «ID=дата»",ph:"123456789 | 987654321=2018-04-01"},
+ {id:"map_traces",cat:"Люди за аккаунтами",tn:"Следы на картах",td:"Правки и заметки OpenStreetMap: районы и часы активности. ID автора Google Карт — ссылки на его отзывы",ph:"ник OSM или ID автора Google Карт"},
  {id:"multiview",cat:"Скрытое на сайтах",tn:"Мультиракурс",td:"Одна страница глазами разных посетителей: ПК, телефон, поисковый робот, другой язык, Tor и прокси. Ловит клоакинг и фишинг",ph:"https://подозрительный.сайт"},
  {id:"erased",cat:"Скрытое на сайтах",tn:"Стёртое",td:"Что убирали со страницы: версии Internet Archive и текущая, исчезнувшие абзацы, телефоны и почты по датам",ph:"https://сайт/страница"},
  {id:"sandbox",cat:"Скрытое на сайтах",tn:"Песочница для ссылок",td:"Ссылка открывается в изолированном браузере без окна: все запросы, редиректы, попытки скачать файлы, формы, трекеры, скриншот",ph:"https://подозрительная.ссылка"},
@@ -3826,7 +3844,7 @@ $("#ddir").onclick=async()=>{const i=await api("info");try{await api("open_data_
 $("#set").onclick=openSettings;
 const KEYN={shodan:"Shodan",virustotal:"VirusTotal",abuseipdb:"AbuseIPDB",urlscan:"urlscan.io",otx:"AlienVault OTX",github:"GitHub token",anthropic:"Claude API (Anthropic)",
  deepl:"DeepL (перевод)",libretranslate:"LibreTranslate: ключ",opensanctions:"OpenSanctions",companies_house:"Companies House (Великобритания)",opencorporates:"OpenCorporates",
- etherscan:"Etherscan",mapillary:"Mapillary: токен",windy:"Windy Webcams"};
+ etherscan:"Etherscan",mapillary:"Mapillary: токен",windy:"Windy Webcams",vk:"VK: сервисный ключ",intelx:"Intelligence X",wigle:"WiGLE: имя API:токен"};
 const chk=(id,on,t)=>`<label class="gl" style="color:var(--tx)"><input type="checkbox" id="${id}" ${on?"checked":""}> ${t}</label>`;
 async function openSettings(){const s=await api("settings"),i=await api("info");
  const b=modal("Настройки",`<div class="hint" style="margin-bottom:10px">Все ключи необязательны: без них работают бесплатные источники. Ключи хранятся только на этом компьютере,
@@ -4093,7 +4111,7 @@ const PAL_TABS=[["src","Источники"],["ents","Сущности"],["graph
 function palItems(){const it=[];PAL_TABS.forEach(([t,l])=>it.push({g:"Раздел",l,f:()=>setTab(t)}));
  [["Проверка фото",openPhotoCheck],["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Berkeley Protocol",openBerkeley],["Журнал передачи",openCustody],["Журнал ИИ",openAiLog],
   ["Когнитивные искажения",openBias],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Матрица гипотез",openAch],
-  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],
+  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern],
   ["Поиск по всем кейсам",()=>openSearch()],["Корзина",openTrash],["Тур по программе",()=>startTour(0)],["Создать учебный кейс",makeDemo],["Резервные копии",openBackups],["Обсуждение и задачи",()=>openDiscuss()],["Совместная работа",openCollab],
   ["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["ИИ-сводка",openAi],["Настройки",openSettings]].forEach(([l,f])=>it.push({g:"Окно",l,f}));
  [["Отчёт HTML","report"],["Отчёт Word","docx"],["Отчёт PDF","pdf"],["Без персональных данных: HTML","report_redacted"],["Веб-архив WARC","warc"],["Пакет доказательств ZIP","evidence"],["Пакет кейса с подписью","package"]].forEach(([l,k])=>it.push({g:"Экспорт",l,f:()=>dl(k)}));
@@ -5065,6 +5083,23 @@ function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=perfor
 
 
 /* =================== 3.9: ДОКАЗАТЕЛЬСТВА =================== */
+function entOpts(types){return (st&&st.entities||[]).filter(e=>!types||types.includes(e.type)).map(e=>`<option value="${esc(e.value)}">${esc((TL[e.type]||e.type)+": "+e.value)}</option>`).join("")}
+async function openSame(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const o=entOpts(["account","email","phone","person","domain"]);if(!o)return toast("В кейсе нет аккаунтов или контактов","bad");
+ const b=modal("Один человек?",`<div class="hint">Сравнение двух сущностей кейса: общие контакты в их источниках, почерк текстов, часовой пояс, похожесть ников.</div>
+  <div class="row" style="margin:10px 0;gap:8px;flex-wrap:wrap"><select id="sma" style="flex:1;min-width:200px">${o}</select><select id="smb" style="flex:1;min-width:200px">${o}</select><button class="btn" id="smgo">Сравнить</button></div><div id="smo"></div>`);
+ const sb=b.querySelector("#smb");if(sb.options.length>1)sb.selectedIndex=1;
+ b.querySelector("#smgo").onclick=async e=>{const a=b.querySelector("#sma").value,c=sb.value;if(a===c)return toast("Выберите две разные сущности","bad");
+  e.target.classList.add("loading");try{b.querySelector("#smo").innerHTML=fmtAny(await api(`persona?kind=same&case=${cur.id}&a=${encodeURIComponent(a)}&b=${encodeURIComponent(c)}`))}catch(x){toast(x.message,"bad")}e.target.classList.remove("loading")}}
+async function openMailPattern(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const doms=[...new Set((st.entities||[]).filter(e=>e.type==="email").map(e=>e.value.split("@")[1]))];
+ const b=modal("Шаблон почты по кейсу",`<div class="hint">Как строятся адреса на домене по почтам, уже собранным в кейсе, и какой адрес вероятен у человека. Поиск по сайту и ключам PGP — инструмент «Шаблон почты компании».</div>
+  <div class="row" style="margin:10px 0;gap:8px;flex-wrap:wrap"><input id="mpd" list="mpdl" placeholder="домен" style="flex:1;min-width:160px"><datalist id="mpdl">${doms.map(d=>`<option value="${esc(d)}">`).join("")}</datalist>
+  <input id="mpn" placeholder="Имя Фамилия (необязательно)" style="flex:1;min-width:160px"><button class="btn" id="mpgo">Показать</button></div><div id="mpo"></div>`);
+ if(doms.length)b.querySelector("#mpd").value=doms[0];
+ b.querySelector("#mpgo").onclick=async()=>{const d=b.querySelector("#mpd").value.trim();if(!d)return toast("Укажите домен","bad");
+  try{b.querySelector("#mpo").innerHTML=fmtAny(await api(`persona?kind=mail&case=${cur.id}&domain=${encodeURIComponent(d)}&name=${encodeURIComponent(b.querySelector("#mpn").value.trim())}`))}catch(x){toast(x.message,"bad")}}}
+
 function hostOf(u){try{const h=new URL(u).hostname.toLowerCase();return h.startsWith("www.")?h.slice(4):h}catch(_){return ""}}
 const MINDS_T={spots:"Белые пятна",tz:"Сводный часовой пояс",farm:"Детектор фермы",track:"Послужной список сайтов"};
 async function openMinds(kind){if(!cur)return toast("Сначала выберите кейс","bad");
