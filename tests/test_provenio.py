@@ -2581,5 +2581,93 @@ class OrgsTests(unittest.TestCase):
             O.cis_registry({"q": "kz:123"})
 
 
+class DarkTests(unittest.TestCase):
+    """3.9 (партия 6): USDT, пасты, Intelligence X, .onion (сеть подменена)."""
+
+    def test_flows_and_tron(self):
+        from unittest import mock
+        import provenio_dark as D
+        me = "T" + "A" * 33
+        acc = {"data": [{"balance": 2_000_000, "create_time": 1600000000000, "trc20": [{D.USDT_TRON: "5000000"}]}]}
+        tx = {"data": [{"block_timestamp": 1700000000000, "from": "TX1", "to": me, "value": "10000000", "token_info": {"decimals": 6}},
+                       {"block_timestamp": 1700000500000, "from": me, "to": "TX2", "value": "4000000", "token_info": {"decimals": 6}},
+                       {"block_timestamp": 1700000900000, "from": "TX1", "to": me, "value": "1000000", "token_info": {"decimals": 6}}],
+              "meta": {}}
+        with mock.patch.object(D.T, "_get_json", side_effect=lambda url, **k: acc if "transactions" not in url else tx), \
+                mock.patch.object(D.time, "sleep"):
+            r = D.usdt_trace({"q": me})
+        self.assertEqual((r["Баланс USDT"], r["Баланс TRX"]), (5.0, 2.0))
+        self.assertEqual((r["Получено"], r["Отправлено"]), (11.0, 4.0))
+        top = r["Главные контрагенты"][0]
+        self.assertEqual((top["Адрес"], top["Получено от"], top["Переводов"]), ("TX1", 11.0, 2))
+
+    def test_ton_fragment_usernames(self):
+        from unittest import mock
+        import provenio_dark as D
+        a = "UQ" + "A" * 46
+
+        def fake(path):
+            if path.startswith("accounts/") and path.count("/") == 1:
+                return {"address": "0:" + "a" * 64, "balance": 3_000_000_000, "status": "active", "name": "Иван", "is_scam": False}
+            if "backresolve" in path:
+                return {"domains": ["ivan.ton"]}
+            if D.TG_USERNAMES in path:
+                return {"nft_items": [{"metadata": {"name": "@ivan_cool"}}]}
+            if D.TG_NUMBERS in path:
+                return {"nft_items": []}
+            return {"events": []}
+        with mock.patch.object(D, "_tonapi", side_effect=fake):
+            r = D.usdt_trace({"q": a})
+        self.assertEqual(r["Имя кошелька"], "Иван")
+        self.assertEqual(r["Ники Telegram (Fragment)"], ["@ivan_cool"])
+        self.assertEqual(r["Домены .ton"], ["ivan.ton"])
+        self.assertNotIn("Анонимные номера Telegram (+888)", r)
+        with self.assertRaises(ValueError):
+            D.usdt_trace({"q": "0xabc"})
+
+    def test_intelx_hides_leak_contents(self):
+        from unittest import mock
+        import provenio_dark as D
+        calls = []
+
+        def fake(path, body=None):
+            calls.append(path)
+            if path == "/intelligent/search":
+                return {"id": "s1"}
+            if path.startswith("/intelligent/search/result"):
+                return {"status": 1, "records": [{"bucket": "leaks.public.general", "name": "big_dump.csv", "date": "2024-01-01", "storageid": "x", "media": 1},
+                                                  {"bucket": "pastes", "bucketh": "Pastes", "name": "paste1", "date": "2024-02-02", "storageid": "y", "media": 1}]}
+            if path.startswith("/file/preview"):
+                return "user@acme.com mentioned here"
+        with mock.patch.object(D, "_ix", side_effect=fake), mock.patch.object(D.time, "sleep"):
+            r = D.intelx_search({"q": "acme.com"})
+        leak, paste = r["Результаты"]
+        self.assertIn("не показывается", leak["Содержимое"])
+        self.assertNotIn("Отрывок", leak)
+        self.assertIn("mentioned", paste["Отрывок"])
+        self.assertFalse(any("sid=x" in c for c in calls))   # содержимое утечки даже не запрашивается
+
+    def test_paste_and_onion_without_keys_or_tor(self):
+        from unittest import mock
+        import provenio_dark as D
+        import provenio_web2 as WB
+        old = dict(D.T.SETTINGS)
+        try:
+            D.T.SETTINGS["keys"] = {}
+            r = D.paste_mentions({"q": "acme.com"})
+            self.assertIn("site%3Apastebin.com", r["Поиск по сайтам паст"]["Google"])
+            with self.assertRaises(ValueError):
+                D.intelx_search({"q": "x"})
+        finally:
+            D.T.SETTINGS.clear()
+            D.T.SETTINGS.update(old)
+        onion = "a" * 56 + ".onion"
+        idx = ("http://" + onion + "/<br>").encode()
+        with mock.patch.object(D.T, "_get", return_value=(200, {}, "", idx)), mock.patch.object(WB, "_tor_proxy", return_value=None):
+            r = D.onion_search({"q": "http://" + onion + "/page"})
+        self.assertEqual(r["В индексе Ahmia"], "да")
+        self.assertIn("Tor не найден", r["Через Tor"])
+
+
 if __name__ == "__main__":
     unittest.main()
