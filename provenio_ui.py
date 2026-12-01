@@ -42,6 +42,8 @@ import provenio_persona as PSN  # 3.9: удалённый профиль, хро
 import provenio_orgs as ORG  # 3.9: документы, галерея поддоменов, сайты-братья, утечки в коде, вакансии, реестры, суды
 import provenio_dark as DRK  # 3.9: USDT в TRON и TON, пасты, Intelligence X, .onion
 import provenio_field as FLD  # 3.9: борты и суда, рейсы, VIN и номера, место по тексту, страна, тень, кадастр, WiGLE, кадры, OCR
+import provenio_tgdc as TGD  # 3.9: Telegram и Discord, распространение, приём материалов
+TGD.STORE = lambda: S   # «где всплывал ID» ищет и по кейсам; S может смениться после разблокировки
 import provenio_qr as QR
 import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
 import provenio_ai_local as AL  # 3.5: локальная модель Ollama
@@ -1398,6 +1400,13 @@ def api(path, q, body):
         return [x for x in lst if x["author"] == who]
     if path == "blind_compare":
         return MN.blind_compare(S, int(qv("case")))
+    if path == "intake":
+        b = body or {}
+        files = []
+        for f in b.get("files") or []:
+            data = base64.b64decode(str(f.get("data", "")).split(",")[-1])
+            files.append((str(f.get("name") or "файл")[:200], data))
+        return TGD.intake(S, int(b["case"]), b.get("alias", ""), current_user(), str(b.get("method") or "не указан")[:120], files, str(b.get("note") or ""))
     if path == "ocr_case":
         cid = int(body["case"])
         return start_custom("ocr_case", "скриншоты кейса", lambda job: FLD.ocr_case(S, cid, job), saveable=False)
@@ -2942,7 +2951,7 @@ $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingCli
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
   ["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi],
   ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],
-  ["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern],["Текст со скриншотов",openOcrCase]])};
+  ["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern],["Текст со скриншотов",openOcrCase],["Принять материалы от источника",openIntake]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -3345,6 +3354,21 @@ const TOOLS=[
  {id:"exposure",cat:"Информационная безопасность",tn:"Ваш цифровой след (самоаудит)",td:"Что любой узнает о вашей организации без взлома: почта, сайт, поддомены, порты и CVE, утечки, метаданные документов, архив. Оценка и чек-лист «что закрыть»",ph:"company.com  (и email через пробел)",wide:1},
  {id:"pattern",cat:"OSINT: люди",tn:"Ритм жизни",td:"Тепловая карта активности → часовой пояс, сон, будни/выходные, аномальные недели. github:ник · reddit:ник · bsky:handle · @user@instance (Mastodon) — или вставьте свои временные метки",ph:"github:torvalds  ·  или список дат/unix-времени",area:1,wide:1},
  {id:"magic",cat:"Утилиты",tn:"Магия декодирования (как CyberChef)",td:"Сам подберёт цепочку: base64/32/58, hex, URL, ROT/Цезарь, XOR с перебором ключа, gzip/zlib, Морзе, JWT… Ручной рецепт: первая строка «recipe: b64 > gunzip > xor:0x2a»",ph:"вставьте непонятную строку",area:1,wide:1,file:1},
+ {id:"tg_link",cat:"Telegram и Discord",tn:"Разбор ссылки Telegram",td:"Любая ссылка t.me и tg://: ID закрытого чата из t.me/c/, превью инвайта без вступления, прокси, стикеры, параметры start",ph:"https://t.me/…"},
+ {id:"tg_bot_card",cat:"Telegram и Discord",tn:"Карточка чата (Bot API)",td:"Постоянный ID канала или группы, описание, связанный чат обсуждения, число участников — через ваш бот",ph:"@channel"},
+ {id:"tg_deleted",cat:"Telegram и Discord",tn:"Удалённые посты",td:"Пропуски в нумерации постов канала и их копии в Internet Archive",ph:"@channel 20"},
+ {id:"tg_ads",cat:"Telegram и Discord",tn:"Рекламная сеть канала",td:"Маркировка erid и ИНН рекламодателей, рекламируемые каналы; несколько каналов — общие рекламодатели",ph:"@канал1, @канал2"},
+ {id:"tg_history",cat:"Telegram и Discord",tn:"Прежние имена канала",td:"Названия и описания канала по годам из Internet Archive и ссылки на каталоги с историей",ph:"@channel"},
+ {id:"tg_catalogs",cat:"Telegram и Discord",tn:"Каталоги каналов",td:"TGStat, Telemetr, Tlgrm, Combot, Lyzem: динамика подписчиков, упоминания, похожие каналы",ph:"@channel или тема"},
+ {id:"tg_reposts",cat:"Telegram и Discord",tn:"Карта репостов",td:"Откуда каналы берут посты и кого упоминают: источники репостов и связи между каналами",ph:"@канал1, @канал2 | 10"},
+ {id:"narrative",cat:"Telegram и Discord",tn:"Распространение нарратива",td:"Фраза в публичных каналах по времени: кто опубликовал первым, кто репостнул, кто скопировал за минуты; плюс новости GDELT",ph:"фраза | @канал1, @канал2, @канал3"},
+ {id:"discord_invite",cat:"Telegram и Discord",tn:"Разбор инвайта Discord",td:"Сервер, его ID и дата создания, число участников, кто пригласил и когда создан его аккаунт — официальный API без входа",ph:"discord.gg/abc123"},
+ {id:"discord_widget",cat:"Telegram и Discord",tn:"Виджет сервера Discord",td:"Если виджет включён: участники в сети, их игры и активность, голосовые каналы, постоянный инвайт",ph:"ID сервера"},
+ {id:"discord_links",cat:"Telegram и Discord",tn:"Разбор ссылок и ID Discord",td:"Ссылки на вложения, аватары, сообщения и любые ID → точное время создания аккаунта, канала, сообщения, загрузки файла",ph:"ссылки cdn.discordapp.com, discord.com/channels/…, ID"},
+ {id:"discord_user",cat:"Telegram и Discord",tn:"Профиль Discord по ID",td:"Логин, имя, аватар, баннер, значки, дата создания — через вашего бота (официальный API)",ph:"ID пользователя"},
+ {id:"discord_catalogs",cat:"Telegram и Discord",tn:"Каталоги серверов Discord",td:"Disboard, Top.gg, Discadia, Discord.me, DiscordServers — готовый поиск",ph:"название, тема или ID сервера"},
+ {id:"secrets_offline",cat:"Telegram и Discord",tn:"Вебхуки и токены из вредоносов",td:"Офлайн-разбор строк или файла: ID и дата создания вебхуков, токенов Discord и ботов Telegram. Никаких обращений по ним",ph:"текст строк или путь к файлу"},
+ {id:"id_traces",cat:"Telegram и Discord",tn:"Где всплывал ID или ник",td:"Ваши кейсы, GitHub и Intelligence X по вашим ключам, готовые запросы к поисковикам; дата создания по ID",ph:"ID Discord/Telegram или ник"},
  {id:"craft",cat:"Место и транспорт",tn:"Самолёты и суда",td:"Борт по коду ICAO, регистрации или позывному: тип, владелец, фото, где сейчас. Судно по MMSI (флаг) или IMO (проверка номера)",ph:"RA-73155 · 4b1805 · AFL1234 · 273123456 · IMO 9321483"},
  {id:"flight_check",cat:"Место и транспорт",tn:"Проверка рейса",td:"Маршрут по номеру рейса и сверка с городом, где человек якобы был; ссылки на историю по датам",ph:"SU1234 | Sochi"},
  {id:"vin_plate",cat:"Место и транспорт",tn:"VIN и номера",td:"VIN: страна, производитель, модельный год, контрольная цифра, данные NHTSA. Номер РФ, Казахстана, Беларуси, Украины → регион",ph:"VIN из 17 знаков или А123ВС777"},
@@ -3876,7 +3900,8 @@ $("#ddir").onclick=async()=>{const i=await api("info");try{await api("open_data_
 $("#set").onclick=openSettings;
 const KEYN={shodan:"Shodan",virustotal:"VirusTotal",abuseipdb:"AbuseIPDB",urlscan:"urlscan.io",otx:"AlienVault OTX",github:"GitHub token",anthropic:"Claude API (Anthropic)",
  deepl:"DeepL (перевод)",libretranslate:"LibreTranslate: ключ",opensanctions:"OpenSanctions",companies_house:"Companies House (Великобритания)",opencorporates:"OpenCorporates",
- etherscan:"Etherscan",mapillary:"Mapillary: токен",windy:"Windy Webcams",vk:"VK: сервисный ключ",intelx:"Intelligence X",wigle:"WiGLE: имя API:токен"};
+ etherscan:"Etherscan",mapillary:"Mapillary: токен",windy:"Windy Webcams",vk:"VK: сервисный ключ",intelx:"Intelligence X",wigle:"WiGLE: имя API:токен",
+ tg_bot:"Telegram: токен своего бота",discord_bot:"Discord: токен своего бота"};
 const chk=(id,on,t)=>`<label class="gl" style="color:var(--tx)"><input type="checkbox" id="${id}" ${on?"checked":""}> ${t}</label>`;
 async function openSettings(){const s=await api("settings"),i=await api("info");
  const b=modal("Настройки",`<div class="hint" style="margin-bottom:10px">Все ключи необязательны: без них работают бесплатные источники. Ключи хранятся только на этом компьютере,
@@ -4077,7 +4102,7 @@ async function openContradictions(){if(!cur)return toast("Сначала выб�
 
 /* =================== 3.5: СОХРАНЕНИЕ ДОКАЗАТЕЛЬСТВ =================== */
 const ATL={screenshot:"Скриншот",witness:"Свидетель",pdf:"PDF",video:"Видео",redacted:"Скриншот (скрыто)",protocol:"Протокол осмотра",
- tls:"TLS-цепочка",inspection:"Данные осмотра",stamped:"Скриншот со штампом"};
+ tls:"TLS-цепочка",inspection:"Данные осмотра",stamped:"Скриншот со штампом",material:"Материал источника",receipt:"Квитанция"};
 /* --- 3.5: сеть, легенды, бережный режим, перерывы --- */
 const NETL={tor:"Tor",socks:"SOCKS5",proxy:"Прокси",direct:"Напрямую"};let CARE={break_min:0},ACTIVE=0,LASTIN=Date.now(),SNOOZE=0;
 async function loadCare(){try{CARE=await api("netmode")}catch(_){return}const n=$("#netb");
@@ -4143,7 +4168,7 @@ const PAL_TABS=[["src","Источники"],["ents","Сущности"],["graph
 function palItems(){const it=[];PAL_TABS.forEach(([t,l])=>it.push({g:"Раздел",l,f:()=>setTab(t)}));
  [["Проверка фото",openPhotoCheck],["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Berkeley Protocol",openBerkeley],["Журнал передачи",openCustody],["Журнал ИИ",openAiLog],
   ["Когнитивные искажения",openBias],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Матрица гипотез",openAch],
-  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern],["Текст со скриншотов",openOcrCase],
+  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern],["Текст со скриншотов",openOcrCase],["Принять материалы от источника",openIntake],
   ["Поиск по всем кейсам",()=>openSearch()],["Корзина",openTrash],["Тур по программе",()=>startTour(0)],["Создать учебный кейс",makeDemo],["Резервные копии",openBackups],["Обсуждение и задачи",()=>openDiscuss()],["Совместная работа",openCollab],
   ["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["ИИ-сводка",openAi],["Настройки",openSettings]].forEach(([l,f])=>it.push({g:"Окно",l,f}));
  [["Отчёт HTML","report"],["Отчёт Word","docx"],["Отчёт PDF","pdf"],["Без персональных данных: HTML","report_redacted"],["Веб-архив WARC","warc"],["Пакет доказательств ZIP","evidence"],["Пакет кейса с подписью","package"]].forEach(([l,k])=>it.push({g:"Экспорт",l,f:()=>dl(k)}));
@@ -5115,6 +5140,19 @@ function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=perfor
 
 
 /* =================== 3.9: ДОКАЗАТЕЛЬСТВА =================== */
+async function openIntake(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Принять материалы от источника",`<div class="hint">Файлы сохраняются в кейс без изменений, для каждого считается SHA-256, в журнал передачи доказательств пишется запись, а для источника готовится квитанция с отпечатками и QR-кодом. Указывайте псевдоним, а не настоящее имя источника.</div>
+  <div class="row" style="margin:10px 0;gap:8px;flex-wrap:wrap"><input id="ina" placeholder="Псевдоним источника" style="flex:1;min-width:180px"><input id="inm" placeholder="Способ: Signal, флешка, почта…" style="flex:1;min-width:180px"></div>
+  <input type="file" id="inf" multiple style="margin-bottom:8px"><textarea id="inn" rows="2" style="width:100%" placeholder="Заметка (необязательно): что это за файлы и при каких обстоятельствах получены"></textarea>
+  <div class="row" style="margin-top:10px"><button class="btn" id="ingo">Принять в кейс</button></div><div id="ino"></div>`);
+ b.querySelector("#ingo").onclick=async e=>{const fs=[...b.querySelector("#inf").files];if(!fs.length)return toast("Выберите файлы","bad");
+  const total=fs.reduce((a,f)=>a+f.size,0);if(total>30e6)return toast("За один раз — до 30 МБ","bad");
+  e.target.classList.add("loading");
+  try{const files=await Promise.all(fs.map(f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok({name:f.name,data:r.result});r.onerror=no;r.readAsDataURL(f)})));
+   const res=await api("intake",{case:cur.id,alias:b.querySelector("#ina").value,method:b.querySelector("#inm").value,note:b.querySelector("#inn").value,files});
+   b.querySelector("#ino").innerHTML=fmtAny(res);toast("Материалы приняты, квитанция готова","ok");refresh()}catch(x){toast(x.message,"bad")}
+  e.target.classList.remove("loading")}}
+
 async function openOcrCase(){if(!cur)return toast("Сначала выберите кейс","bad");
  const b=modal("Текст со скриншотов",`<div class="hint">Windows OCR распознаёт текст на всех скриншотах кейса прямо на этом компьютере. Найденные почты, телефоны, ссылки и ники становятся сущностями и связываются с источником. Уже распознанные скриншоты повторно не обрабатываются.</div><div id="oco"><div class="pmsg">Распознаю…</div></div>`);
  try{const r=await api("ocr_case",{case:cur.id});const f=await waitJob(r.id);b.querySelector("#oco").innerHTML=f.state==="done"?fmtAny(f.result):`<div class="flag bad">${esc(f.error||"ошибка")}</div>`;if(f.state==="done")refresh()}

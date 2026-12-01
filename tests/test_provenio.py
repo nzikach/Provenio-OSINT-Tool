@@ -2752,5 +2752,93 @@ class FieldTests(unittest.TestCase):
             F.video_frames({"q": "C:/нет/такого/файла.mp4"})
 
 
+class TgDiscordTests(unittest.TestCase):
+    """3.9 (партия 8): Telegram, Discord, приём материалов (сеть подменена)."""
+
+    PAGE = ('<div class="tgme_widget_message_wrap"><div data-post="chan/10"><a class="tgme_widget_message_forwarded_from_name" '
+            'href="https://t.me/srcchan/5">Источник</a><div class="tgme_widget_message_text js-message_text">Реклама. ООО Ромашка ИНН 7707083893 '
+            'erid: 2VtzqvABCDE подписывайтесь <a href="https://t.me/partner_ch">@partner_ch</a></div><time datetime="2026-01-02T10:00:00+00:00"></time></div>'
+            '<div class="tgme_widget_message_wrap"><div data-post="chan/13"><div class="tgme_widget_message_text">обычный пост</div>'
+            '<time datetime="2026-01-03T10:00:00+00:00"></time></div>')
+
+    def test_snowflake_and_links(self):
+        import provenio_tgdc as G
+        self.assertEqual(G.snowflake("80351110224678912"), "2015-08-10 17:26:37 UTC")
+        r = G.discord_links({"q": "https://cdn.discordapp.com/attachments/1012345678901234567/1112345678901234567/a.png?ex=6612a1b2&is=66115032&hm=x"})
+        a = r["Разбор"][0]
+        self.assertEqual(a["Файл"], "a.png")
+        self.assertEqual(a["Ссылка действует до"], "2024-04-07 13:37:54 UTC")
+        c = G.tg_link({"q": "https://t.me/c/1234567890/55"})
+        self.assertEqual(c["ID чата"], "-1001234567890")
+        self.assertEqual(G.tg_link({"q": "t.me/proxy?server=1.2.3.4&port=443"})["Сервер"], "1.2.3.4")
+
+    def test_secrets_offline_makes_no_requests(self):
+        from unittest import mock
+        import provenio_tgdc as G
+        tok = base64.urlsafe_b64encode(b"80351110224678912").decode().rstrip("=") + ".GxYzAb." + "x" * 38
+        text = ("https://discord.com/api/webhooks/1234567890123456789/" + "A" * 68 + " " + tok + " 123456789:AA" + "b" * 33)
+        with mock.patch.object(G.T, "_get", side_effect=AssertionError("сеть запрещена")), \
+                mock.patch.object(G.T, "_get_json", side_effect=AssertionError("сеть запрещена")):
+            r = G.secrets_offline({"q": text})
+        self.assertEqual(r["Вебхуки Discord"][0]["ID вебхука"], "1234567890123456789")
+        self.assertEqual(r["Токены Discord"][0]["ID владельца токена"], "80351110224678912")
+        self.assertEqual(r["Токены ботов Telegram"][0]["ID бота Telegram"], "123456789")
+        self.assertNotIn("A" * 20, json.dumps(r))                      # сами токены показаны только маской
+
+    def test_ads_reposts_deleted_from_page(self):
+        from unittest import mock
+        import provenio_tgdc as G
+        with mock.patch.object(G, "_tg_page", return_value=self.PAGE), mock.patch.object(G.time, "sleep"):
+            ads = G.tg_ads({"q": "chan"})
+            rep = G.tg_reposts({"q": "chan | 1"})
+        self.assertEqual(ads["Каналы"]["chan"]["Рекламных"], 1)
+        self.assertEqual(ads["Рекламодатели по ИНН"][0]["ИНН"], "7707083893")
+        self.assertIn("partner_ch", [x[0] for x in ads["Рекламируемые каналы"]])
+        self.assertEqual(rep["Главные источники репостов"][0]["Канал"], "srcchan")
+        cdx = [["original", "timestamp"], ["https://t.me/chan/11", "20260101000000"]]
+        arch = '<meta property="og:description" content="удалённый текст"><iframe src="?embed=1"></iframe>'
+        with mock.patch.object(G, "_tg_page", return_value=self.PAGE), mock.patch.object(G.time, "sleep"), \
+                mock.patch.object(G.T, "_get_json", return_value=cdx), \
+                mock.patch.object(G.T, "_get", return_value=(200, {}, "", arch.encode())):
+            d = G.tg_deleted({"q": "chan 1"})
+        self.assertEqual(d["Пропущено номеров"], 2)                      # 11 и 12
+        self.assertEqual(d["Пропуски с копиями в архиве"][0]["Текст из архива"], "удалённый текст")
+
+    def test_intake_receipt_and_custody(self):
+        import hashlib
+        import provenio_tgdc as G
+        s = new_store()
+        c = s.add_case("Источник")
+        r = G.intake(s, c, "Ворон", "analyst", "Signal", [("photo.jpg", b"JPEGDATA"), ("doc.pdf", b"%PDF-1.4")], "встреча")
+        self.assertEqual(r["Файлов"], 2)
+        self.assertEqual(r["Файлы"][0]["SHA-256"], hashlib.sha256(b"JPEGDATA").hexdigest())
+        cu = s.custody(c)
+        self.assertEqual((cu[0]["from_who"], cu[0]["method"], cu[0]["digest"]), ("источник «Ворон»", "Signal", r["Сводный отпечаток"]))
+        kinds = [a["kind"] for a in s.attachments(c)[r["Источник в кейсе"]]]
+        self.assertEqual(kinds.count("material"), 2)
+        self.assertIn("receipt", kinds)
+        with self.assertRaises(ValueError):
+            G.intake(s, c, "", "a", "m", [("x", b"1")])
+
+    def test_keys_required_and_id_traces_local(self):
+        import provenio_tgdc as G
+        old = dict(G.T.SETTINGS)
+        try:
+            G.T.SETTINGS["keys"] = {}
+            with self.assertRaises(ValueError):
+                G.tg_bot_card({"q": "@durov"})
+            with self.assertRaises(ValueError):
+                G.discord_user({"q": "80351110224678912"})
+            s = new_store()
+            c = s.add_case("ID")
+            s.add_tool_result(c, "x", "q", {"note": "user 80351110224678912 banned"})
+            r = G.id_traces({"q": "80351110224678912"}, s)
+            self.assertEqual(r["Если это Discord ID"]["Создан"], "2015-08-10 17:26:37 UTC")
+            self.assertTrue(r["В ваших кейсах"] and r["В ваших кейсах"] != "не встречался")
+        finally:
+            G.T.SETTINGS.clear()
+            G.T.SETTINGS.update(old)
+
+
 if __name__ == "__main__":
     unittest.main()
