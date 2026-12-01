@@ -2514,5 +2514,72 @@ class PersonaTests(unittest.TestCase):
             PS.same_person(s, c, "github:ivanp", "nobody")
 
 
+class OrgsTests(unittest.TestCase):
+    """3.9 (партия 5): организации и инфраструктура (сеть подменена)."""
+
+    def test_internal_leaks_finds_and_masks(self):
+        from unittest import mock
+        import provenio_orgs as O
+        page = ('<script src="/app.js"></script>')
+        js = ('fetch("http://10.12.0.5:8080/api");var a="https://jira.corp.acme.local/x";'
+              'var s="https://staging-api.acme.com/v1";var b="acme-files.s3.eu-west-1.amazonaws.com";'
+              'var k="AKIA' + 'ABCDEFGHIJKLMNOP";\n//# sourceMappingURL=app.js.map')
+        with mock.patch.object(O, "_html", side_effect=lambda u, **k: ("https://acme.com/", page) if u.endswith("acme.com") or u.endswith("acme.com/") else (u, js)):
+            r = O.internal_leaks({"q": "https://acme.com"})
+        kinds = r["Находки"]
+        self.assertIn("10.12.0.5:8080", [x["Значение"] for x in kinds["частный IP"]])
+        self.assertTrue(any("acme.local" in x["Значение"] for x in kinds["внутренний домен"]))
+        self.assertTrue(any("staging-api.acme.com" in x["Значение"] for x in kinds["служебный хост"]))
+        self.assertTrue(any("amazonaws" in x["Значение"] for x in kinds["облачное хранилище"]))
+        self.assertIn("карта исходников", kinds)
+        self.assertEqual(r["Похоже на ключи"][0]["Маска"], "AKIA…MNOP")
+        self.assertNotIn("ABCDEFGHIJKLMNOP", json.dumps(r, ensure_ascii=False))
+
+    def test_template_fingerprint(self):
+        import provenio_orgs as O
+        a = O._fingerprint('<div class="hdr x"><ul class="nav"><li><a>1</a></li><li><a>2</a></li></ul></div><p class="t">a</p>' * 3)
+        b = O._fingerprint('<div class="hdr y"><ul class="nav"><li><a>9</a></li><li><a>8</a></li></ul></div><p class="t">b</p>' * 3)
+        c = O._fingerprint('<table><tr><td>1</td></tr></table><form><input><button>x</button></form>' * 3)
+        self.assertGreater(len(a & b) / len(a | b), 0.8)
+        self.assertEqual(len(a & c), 0)
+
+    def test_shell_network_flags(self):
+        from unittest import mock
+        import provenio_orgs as O
+        comp = {"Название": "ООО Ромашка", "ИНН": "1", "Регистрация": "01.01.2015", "Прекращена": "", "Руководитель": "Генеральный директор: Иванов Иван Иванович", "Адрес": "г. Москва, ул. Ленина, д. 1, оф. 5"}
+        others = [dict(comp, ИНН=str(i), Название=f"ООО Фирма {i}", Прекращена="01.01.2020" if i % 2 else "", Адрес="г. Москва, ул. Ленина, д. 1, оф. 9") for i in range(2, 9)]
+        calls = iter([[comp], others])
+        with mock.patch.object(O, "egrul", side_effect=lambda q, job=None: next(calls)), mock.patch.object(O.time, "sleep"):
+            r = O.shell_network({"q": "1"})
+        self.assertEqual(r["Руководитель"], "Иванов Иван Иванович")
+        flags = " ".join(r["Признаки"])
+        self.assertIn("массовый", flags)
+        self.assertIn("одному адресу", flags)
+        self.assertIn("уже закрыты", flags)
+
+    def test_reverse_owner_groups_domains(self):
+        from unittest import mock
+        import provenio_orgs as O
+        rows = [{"name_value": "a.acme.com\nwww.acme.com", "not_before": "2020-01-01T00", "issuer_name": "C=US, O=DigiCert Inc, CN=x"},
+                {"name_value": "acme.org", "not_before": "2022-05-01T00", "issuer_name": "O=Sectigo Limited"}]
+        with mock.patch.object(O.T, "_get_json", return_value=rows):
+            r = O.reverse_owner({"q": "Acme Inc"})
+        doms = {d["Домен"]: d for d in r["Домены"]}
+        self.assertEqual(doms["acme.com"]["Сертификатов"], 2)
+        self.assertEqual(doms["acme.org"]["Первый"], "2022-05-01")
+        self.assertIn("организация", r["Искали"])
+
+    def test_techs_and_gdoc_dorks_and_trademarks(self):
+        import provenio_orgs as O
+        self.assertEqual(set(O._techs("<p>Python, PostgreSQL и Kubernetes; знание 1С</p>")) >= {"python", "postgresql", "kubernetes", "1с"}, True)
+        self.assertNotIn("go", O._techs("we go to the gym"))
+        self.assertTrue(any("docs.google.com" in x for x in O.gdoc({"q": "acme.com"})["Поисковые запросы"]))
+        self.assertIn("WIPO Global Brand Database (весь мир)", O.trademarks({"q": "Acme"})["Реестры"])
+        with self.assertRaises(ValueError):
+            O.gov_tenders({"q": "123"})
+        with self.assertRaises(ValueError):
+            O.cis_registry({"q": "kz:123"})
+
+
 if __name__ == "__main__":
     unittest.main()
