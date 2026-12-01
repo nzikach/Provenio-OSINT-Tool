@@ -2,6 +2,7 @@
 """Офлайн-тесты Provenio (сеть не нужна). Запуск: python -m unittest discover -s tests"""
 import base64
 import io
+import hashlib
 import json
 import os
 import struct
@@ -2838,6 +2839,144 @@ class TgDiscordTests(unittest.TestCase):
         finally:
             G.T.SETTINGS.clear()
             G.T.SETTINGS.update(old)
+
+
+class PatchUpdateTests(unittest.TestCase):
+    """3.9.1: лёгкие обновления без нового exe."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix="pv_upd_")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _rt(self, build="3.9.0", deps=None):
+        import provenio_launch as L
+        return {"build": build, "deps": deps or L.DEPS, "launcher": str(L.LAUNCHER), "overlay": "", "note": "",
+                "python": "%d.%d" % sys.version_info[:2], "frozen": True, "patchable": True}
+
+    def _zip(self, version="3.9.5", files=None, extra=None, manifest_patch=None):
+        import io, zipfile
+        import provenio_launch as L
+        files = files or {"provenio_demo_mod.py": b"VALUE = 42\n", "assets/i18n/xx.json": b"{}"}
+        m = {"version": version, "launcher": L.LAUNCHER, "python": "%d.%d" % sys.version_info[:2], "deps": L.DEPS,
+             "imports": ["json"], "files": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
+        m.update(manifest_patch or {})
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("manifest.json", json.dumps(m))
+            for k, v in {**files, **(extra or {})}.items():
+                z.writestr(k, v)
+        return buf.getvalue()
+
+    def test_versions_and_deps_are_pinned(self):
+        import provenio as P
+        import provenio_launch as L
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.assertEqual(L.BUILD, P.APP_VERSION, "BUILD в provenio_launch.py должен совпадать с APP_VERSION")
+        self.assertEqual(L.DEPS, L.deps_fingerprint(os.path.join(root, "requirements-build.txt")),
+                         "requirements-build.txt изменился: обновите DEPS (лёгкие обновления на старые exe не встанут)")
+
+    def test_make_patch_manifest(self):
+        import zipfile
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+        import make_patch as MP
+        path, m = MP.build(self.tmp)
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            for rel, sha in m["files"].items():
+                self.assertEqual(hashlib.sha256(z.read(rel)).hexdigest(), sha)
+        self.assertIn("provenio_ui.py", names)
+        self.assertIn("assets/i18n/en.json", names)
+        self.assertNotIn("provenio_launch.py", names)
+        self.assertNotIn("provenio", m["imports"])
+        self.assertIn("json", m["imports"])
+
+    def test_install_check_tamper_and_rollback(self):
+        import provenio_launch as L
+        import provenio_update as PU
+        rt = self._rt()
+        m = PU.install(self._zip("3.9.5"), self.tmp, rt)
+        root = PU.app_root(self.tmp)
+        d = os.path.join(root, "3.9.5")
+        self.assertEqual(L.read_state(root)["version"], "3.9.5")
+        self.assertEqual(L.check_overlay(d, build="3.9.0")[1], None)
+        self.assertEqual(L.check_overlay(d, build="3.9.5")[1], "не новее exe")
+        PU.install(self._zip("3.9.6"), self.tmp, rt)
+        st = L.read_state(root)
+        self.assertEqual((st["version"], st["previous"]), ("3.9.6", "3.9.5"))
+        with open(os.path.join(root, "3.9.6", "provenio_demo_mod.py"), "ab") as f:
+            f.write(b"# tampered")
+        self.assertIn("файл изменён", L.check_overlay(os.path.join(root, "3.9.6"), build="3.9.0")[1])
+        self.assertEqual(m["version"], "3.9.5")
+
+    def test_install_rejects_bad_archives(self):
+        import provenio_update as PU
+        rt = self._rt()
+        with self.assertRaises(ValueError):          # другие библиотеки — только полное обновление
+            PU.install(self._zip(manifest_patch={"deps": "0000000000000000"}), self.tmp, rt)
+        with self.assertRaises(ValueError):          # лишний файл в архиве
+            PU.install(self._zip(extra={"evil.py": b"x"}), self.tmp, rt)
+        bad = self._zip(files={"../escape.py": b"x"})
+        with self.assertRaises(ValueError):          # выход за пределы папки
+            PU.install(bad, self.tmp, rt)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "escape.py")))
+        with self.assertRaises(ValueError):          # подменённый файл при той же записи в манифесте
+            z = self._zip()
+            PU.install(z.replace(b"VALUE = 42", b"VALUE = 43"), self.tmp, rt)
+        with self.assertRaises(ValueError):          # старый exe без лёгких обновлений
+            PU.install(self._zip(), self.tmp, dict(rt, patchable=False))
+        self.assertEqual(PU.read_manifest(self._zip())["version"], "3.9.5")
+
+    def test_overlay_finder_and_failed_overlay_falls_back(self):
+        import importlib
+        import provenio_launch as L
+        d = os.path.join(self.tmp, "ovl")
+        os.makedirs(d)
+        with open(os.path.join(d, "provenio_ovl_probe.py"), "w") as f:
+            f.write("WHERE = 'overlay'\n")
+        fnd = L.OverlayFinder(d)
+        sys.meta_path.insert(0, fnd)
+        try:
+            self.assertEqual(importlib.import_module("provenio_ovl_probe").WHERE, "overlay")
+        finally:
+            sys.meta_path.remove(fnd)
+            sys.modules.pop("provenio_ovl_probe", None)
+        # патч, который падает при загрузке, помечается нерабочим и программа берёт код из exe
+        root = os.path.join(self.tmp, "app")
+        v = "99.0.0"
+        vd = os.path.join(root, v)
+        os.makedirs(vd)
+        files = {"provenio_ovl_ui.py": b"raise RuntimeError('boom')\n"}
+        for k, b in files.items():
+            open(os.path.join(vd, k), "wb").write(b)
+        json.dump({"version": v, "launcher": L.LAUNCHER, "python": "%d.%d" % sys.version_info[:2], "deps": L.DEPS, "imports": [],
+                   "files": {k: hashlib.sha256(b).hexdigest() for k, b in files.items()}}, open(os.path.join(vd, "manifest.json"), "w"))
+        L.write_state(root, {"version": v})
+        builtin = os.path.join(self.tmp, "builtin")
+        os.makedirs(builtin)
+        open(os.path.join(builtin, "provenio_ovl_ui.py"), "w").write("WHERE = 'exe'\n")
+        sys.path.insert(0, builtin)
+        try:
+            mod = L.load(root, True, ui="provenio_ovl_ui")
+            self.assertEqual(mod.WHERE, "exe")
+            st = L.read_state(root)
+            self.assertTrue(st["bad"])
+            self.assertIn("boom", st["error"])
+            self.assertEqual(L.choose_overlay(root)[2], "патч помечен как нерабочий")
+        finally:
+            sys.path.remove(builtin)
+            sys.modules.pop("provenio_ovl_ui", None)
+
+    def test_rollback_to_previous_or_exe(self):
+        import provenio_launch as L
+        import provenio_update as PU
+        root = PU.app_root(self.tmp)
+        L.write_state(root, {"version": "3.9.6", "previous": "3.9.5"})
+        self.assertEqual(PU.rollback(self.tmp)["to"], PU.runtime()["build"] or "версия exe")   # предыдущего патча на диске нет
+        self.assertEqual(L.read_state(root), {})
 
 
 if __name__ == "__main__":

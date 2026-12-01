@@ -43,6 +43,7 @@ import provenio_orgs as ORG  # 3.9: документы, галерея подд�
 import provenio_dark as DRK  # 3.9: USDT в TRON и TON, пасты, Intelligence X, .onion
 import provenio_field as FLD  # 3.9: борты и суда, рейсы, VIN и номера, место по тексту, страна, тень, кадастр, WiGLE, кадры, OCR
 import provenio_tgdc as TGD  # 3.9: Telegram и Discord, распространение, приём материалов
+import provenio_update as PU  # 3.9.1: лёгкие обновления без нового exe
 TGD.STORE = lambda: S   # «где всплывал ID» ищет и по кейсам; S может смениться после разблокировки
 import provenio_qr as QR
 import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
@@ -471,7 +472,7 @@ def auto_backup():
         traceback.print_exc()
 
 
-UPD = {"file": "", "installer": False, "version": ""}
+UPD = {"file": "", "installer": False, "version": "", "patch": False}
 
 
 def _strict_get(url, max_bytes):
@@ -498,9 +499,28 @@ def update_install(job):
     installed = os.path.exists(os.path.join(os.path.dirname(sys.executable), "unins000.exe"))
     asset = VT.pick_asset(rel.get("assets") or [], portable=not installed)
     sums_a = next((a for a in rel.get("assets") or [] if a.get("name") == "SHA256SUMS.txt"), None)
-    if not asset or not sums_a:
-        raise ValueError("В релизе нет нужного файла или контрольных сумм")
+    if not sums_a:
+        raise ValueError("В релизе нет контрольных сумм")
     sums = VT.parse_sums(_strict_get(sums_a["browser_download_url"], 100_000).decode("utf-8", "replace"))
+    patch_a = next((a for a in rel.get("assets") or [] if a.get("name", "").endswith("-patch.zip")), None)
+    note = ""
+    if patch_a and PU.runtime()["patchable"]:
+        job.note(f"Скачиваю лёгкое обновление {patch_a['name']}…")
+        zb = _strict_get(patch_a["browser_download_url"], 60_000_000)
+        got = hashlib.sha256(zb).hexdigest()
+        if sums.get(patch_a["name"]) != got:
+            raise ValueError("Контрольная сумма обновления не совпала — файл не используем")
+        try:
+            job.note("Проверяю и распаковываю…")
+            m = PU.install(zb)
+            UPD.update(file="", installer=False, version=tag, sha256=got, patch=True)
+            S.audit("update_patch_installed", f"{patch_a['name']} sha256={got} files={len(m.get('files') or {})}")
+            return {"version": tag, "file": patch_a["name"], "sha256": got, "patch": True, "size": len(zb)}
+        except ValueError as e:
+            note = str(e)
+            job.note(f"Лёгкое обновление не подходит ({note}) — скачиваю полную версию…")
+    if not asset:
+        raise ValueError("В релизе нет нужного файла")
     job.note(f"Скачиваю {asset['name']}…")
     data = _strict_get(asset["browser_download_url"], 400_000_000)
     got = hashlib.sha256(data).hexdigest()
@@ -511,12 +531,28 @@ def update_install(job):
     path = os.path.join(d, os.path.basename(asset["name"]))
     with open(path, "wb") as f:
         f.write(data)
-    UPD.update(file=path, installer=installed, version=tag, sha256=got)
+    UPD.update(file=path, installer=installed, version=tag, sha256=got, patch=False)
     S.audit("update_downloaded", f"{asset['name']} sha256={got}")
-    return {"version": tag, "file": asset["name"], "sha256": got, "installer": installed}
+    return {"version": tag, "file": asset["name"], "sha256": got, "installer": installed, "note": note}
+
+
+def _restart_app(reason):
+    PU.restart()
+    S.audit("app_restart", reason)
+
+    def bye():
+        time.sleep(1.2)
+        try:
+            close_and_lock()
+        finally:
+            os._exit(0)
+    threading.Thread(target=bye, daemon=True).start()
+    return {"restarting": True}
 
 
 def update_run():
+    if UPD.get("patch"):
+        return _restart_app(f"лёгкое обновление до {UPD['version']}")
     f = UPD.get("file")
     if not f or not os.path.exists(f):
         raise ValueError("Сначала скачайте обновление")
@@ -1450,6 +1486,12 @@ def api(path, q, body):
         return start_custom("update", "Provenio", update_install, saveable=False)
     if path == "update_run":
         return update_run()
+    if path == "update_rollback":
+        r = PU.rollback()
+        S.audit("update_rollback", f"к {r['to']}")
+        return _restart_app(f"откат лёгкого обновления к {r['to']}")
+    if path == "update_state":
+        return PU.runtime()
     if path == "search":
         return S.search(qv("q") or (body or {}).get("q", ""))
     if path == "trash":
@@ -1481,6 +1523,7 @@ def api(path, q, body):
         return unique_api(path, q, body)
     if path == "info":
         return {"version": P.APP_VERSION, "data_dir": P.DATA_DIR, "frozen": P.FROZEN, "portable": P.PORTABLE,
+                "build": P.BUILD_VERSION, "overlay": P.OVERLAY, "overlay_note": os.environ.get("PROVENIO_OVERLAY_NOTE", ""),
                 "sites": len(TL.load_sites()), "tools": len(TL.TOOLS), "browser": X.find_browser(),
                 "ai_models": list(X.AI_MODELS)}
     if path == "open_data_dir":
@@ -1886,6 +1929,9 @@ def _setup_logging():
     os.makedirs(P.DATA_DIR, exist_ok=True)
     log = open(os.path.join(P.DATA_DIR, "provenio.log"), "a", encoding="utf-8", buffering=1)
     log.write(f"\n=== Provenio {P.APP_VERSION} {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+    if P.BUILD_VERSION:
+        log.write(f"exe {P.BUILD_VERSION}; лёгкое обновление: {P.OVERLAY or 'нет'}"
+                  f"{' (' + os.environ.get('PROVENIO_OVERLAY_NOTE', '') + ')' if os.environ.get('PROVENIO_OVERLAY_NOTE') else ''}\n")
     sys.stdout = sys.stderr = log
     import faulthandler
     faulthandler.enable(file=log, all_threads=True)       # падения интерпретатора — со стеком всех потоков
@@ -3946,7 +3992,10 @@ async function openSettings(){const s=await api("settings"),i=await api("info");
   <div class="sec"><b>Портативный режим</b><div class="hint">${i.portable?"✓ Включён: данные хранятся в папке ProvenioData рядом с программой.":"Данные в профиле пользователя: "+esc(i.data_dir)}</div>
    ${i.portable?"":`<button class="ghost" id="sport" style="margin-top:6px">Перенести данные к программе (флешка)</button>`}</div>
   ${accountSection()}
-  <div class="row" style="margin-top:14px"><button class="btn" id="ssave">Сохранить</button><span class="pmsg">Provenio ${esc(i.version)} · инструментов: ${i.tools} · сайтов для поиска по нику: ${i.sites}<br>Данные: ${esc(i.data_dir)}</span></div>`);
+  <div class="row" style="margin-top:14px"><button class="btn" id="ssave">Сохранить</button><span class="pmsg">Provenio ${esc(i.version)}${i.overlay?` (лёгкое обновление поверх exe ${esc(i.build)})`:""} · инструментов: ${i.tools} · сайтов для поиска по нику: ${i.sites}<br>Данные: ${esc(i.data_dir)}${i.overlay_note&&!i.overlay&&/не запустился/.test(i.overlay_note)?`<br>${esc(i.overlay_note)}`:""}</span>
+   ${i.overlay?`<button class="ghost" id="srollback" title="Вернуться к версии, встроенной в exe">Откатить лёгкое обновление</button>`:""}</div>`);
+ if(b.querySelector("#srollback"))b.querySelector("#srollback").onclick=async()=>{if(!confirm("Откатить лёгкое обновление? Provenio перезапустится в версии exe "+i.build+". Кейсы не затрагиваются."))return;
+  try{await api("update_rollback",{});toast("Перезапуск…","ok")}catch(x){toast(x.message,"bad")}};
  b.querySelector("#ssave").onclick=async()=>{const keys={};b.querySelectorAll(".skey").forEach(x=>keys[x.dataset.k]=x.value);
   const g=id=>b.querySelector(id);
   try{await api("settings",{proxy:g("#sproxy").value,timeout:+g("#stime").value||15,keys,ai_model:g("#smodel").value,
@@ -4527,16 +4576,24 @@ function phishView(d){const c=d.risk_score>=60?"var(--bad)":d.risk_score>=30?"va
 /* =================== ОБНОВЛЕНИЯ =================== */
 async function checkUpdates(){try{const s=await api("settings");if(!s.check_updates)return;const u=await api("update_check");
  if(u&&u.newer){const a=$("#updb");a.hidden=false;a.href=u.url;a.textContent="Доступна версия "+u.latest;
-  a.onclick=e=>{e.preventDefault();openUpdate(u)};toast("Вышла Provenio "+u.latest+" — кнопка слева внизу","ok")}}catch(x){}}
-function openUpdate(u){const b=modal("Обновление Provenio",`<div class="hint" style="line-height:1.6">Сейчас ${esc(u.current)}, вышла <b>${esc(u.latest)}</b>.
-  Provenio скачает файл с GitHub, сверит его контрольную сумму из SHA256SUMS.txt и установит. Кейсы и настройки сохранятся.</div>
+  a.onclick=e=>{e.preventDefault();openUpdate(u)};
+  let later="";try{later=localStorage.getItem("upd_later")||""}catch(_){}
+  if(later!==u.latest&&!GUEST)setTimeout(()=>{if(!document.querySelector(".modal-bg"))openUpdate(u)},2500);
+  else toast("Вышла Provenio "+u.latest+" — кнопка слева внизу","ok")}}catch(x){}}
+const MB=n=>n?(n/1048576).toFixed(n<10485760?1:0)+" МБ":"";
+function openUpdate(u){const b=modal("Вышло обновление Provenio",`<div class="hint" style="line-height:1.6">Сейчас ${esc(u.current)}, вышла <b>${esc(u.latest)}</b>.
+  ${u.patch?`Это <b>лёгкое обновление</b>: Provenio скачает только изменившиеся файлы программы (${esc(MB(u.patch_size))} вместо ${esc(MB(u.exe_size))}), сверит контрольные суммы и перезапустится. Новый exe скачивать не нужно.`
+   :`Provenio скачает новую версию с GitHub${u.exe_size?" ("+esc(MB(u.exe_size))+")":""}, сверит контрольную сумму из SHA256SUMS.txt и установит.`} Кейсы и настройки сохранятся.</div>
   ${u.notes?`<div class="md" style="margin-top:10px;max-height:240px;overflow:auto;white-space:pre-wrap">${esc(u.notes)}</div>`:""}
-  <div class="row" style="gap:8px;margin-top:12px"><button class="btn" id="ugo">Скачать и установить</button><a class="ghost" href="${esc(u.url)}" target="_blank" rel="noopener">Страница релиза</a></div>
+  <div class="row" style="gap:8px;margin-top:12px"><button class="btn" id="ugo">${u.patch?"Обновить и перезапустить":"Скачать и установить"}</button><button class="ghost" id="ulater">Позже</button><a class="ghost" href="${esc(u.url)}" target="_blank" rel="noopener">Страница релиза</a></div>
   <div class="pmsg" id="umsg" style="margin-top:8px"></div>`);
+ b.querySelector("#ulater").onclick=()=>{try{localStorage.setItem("upd_later",u.latest)}catch(_){}closeModal();toast("Напомню о следующей версии; эта — кнопка слева внизу","ok")};
  b.querySelector("#ugo").onclick=async e=>{const t=e.target;t.classList.add("loading");const m=b.querySelector("#umsg");
   try{const j=await api("update_install",{});let r;for(;;){await new Promise(z=>setTimeout(z,900));r=await api("job_status?id="+j.id);m.textContent=r.msg||"";if(r.state!=="running")break}
    if(r.state!=="done")throw new Error(r.error||"Не удалось скачать");if(r.result.uptodate){m.textContent="У вас последняя версия";t.classList.remove("loading");return}
-   m.textContent=`Файл ${r.result.file} проверен (SHA-256 ${r.result.sha256.slice(0,12)}…).`;
+   if(r.result.patch){m.textContent=`Обновление ${r.result.version} проверено (SHA-256 ${r.result.sha256.slice(0,12)}…) и установлено. Перезапускаю…`;
+    try{await api("update_run",{})}catch(y){toast(y.message,"bad")}return}
+   m.textContent=`Файл ${r.result.file} проверен (SHA-256 ${r.result.sha256.slice(0,12)}…).`+(r.result.note?` Лёгкое обновление не подошло: ${r.result.note}.`:"");
    t.classList.remove("loading");t.textContent=r.result.installer?"Установить и перезапустить":"Положить рядом с программой";
    t.onclick=async()=>{try{const x=await api("update_run",{});if(x.restarting){m.textContent="Устанавливаю… Provenio закроется и откроется заново."}else{m.textContent="Новая версия лежит рядом: "+x.portable+". Закройте эту и запустите новую."}}catch(y){toast(y.message,"bad")}}}
   catch(x){m.textContent="";toast(x.message,"bad");t.classList.remove("loading")}}}

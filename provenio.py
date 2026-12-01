@@ -38,11 +38,15 @@ import urllib.error
 from html.parser import HTMLParser
 
 APP_NAME = "Provenio"
-APP_VERSION = "3.9.0"
+APP_VERSION = "3.9.1"
 FROZEN = getattr(sys, "frozen", False)
 BASE_DIR = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 # каталог с ресурсами (в exe PyInstaller распаковывает их во временную папку)
-RES_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+# Лёгкое обновление (patch) кладёт код и ресурсы в одну папку: если рядом с модулем есть ресурсы, берём их оттуда.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+RES_DIR = _HERE if os.path.isdir(os.path.join(_HERE, "assets", "i18n")) else getattr(sys, "_MEIPASS", _HERE)
+OVERLAY = os.environ.get("PROVENIO_OVERLAY", "")          # версия патча, если программа запущена из него
+BUILD_VERSION = os.environ.get("PROVENIO_BUILD", "")      # версия самого exe (задаёт provenio_launch)
 
 
 PORTABLE_MARK = os.path.join(BASE_DIR, "portable.txt")

@@ -42,8 +42,18 @@ if ($LASTEXITCODE -ne 0) { throw "Тесты не прошли — сборка 
     --exclude-module tkinter `
     --exclude-module unittest `
     --collect-all webview `
-    provenio_ui.py
+    --hidden-import provenio_ui --hidden-import provenio_launch `
+    --hidden-import csv --hidden-import sqlite3 --hidden-import zipfile --hidden-import tarfile --hidden-import difflib `
+    --hidden-import statistics --hidden-import decimal --hidden-import fractions --hidden-import uuid --hidden-import hmac `
+    --hidden-import ipaddress --hidden-import xml.etree.ElementTree --hidden-import html.parser --hidden-import email.parser `
+    --hidden-import gzip --hidden-import bz2 --hidden-import lzma --hidden-import colorsys --hidden-import wave `
+    --hidden-import importlib.abc --hidden-import importlib.machinery `
+    provenio_launch.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller завершился с ошибкой" }
+
+# 5. Лёгкое обновление (файлы программы без exe) — для установленных копий
+& $py tools\make_patch.py
+if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать лёгкое обновление" }
 
 $exe = Get-Item "dist\Provenio.exe"
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash

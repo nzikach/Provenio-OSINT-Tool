@@ -1084,9 +1084,14 @@ def check_update(current=P.APP_VERSION):
     assets = [a for a in j.get("assets") or [] if a.get("name", "").endswith(".exe")]
     assets.sort(key=lambda a: "setup" not in a.get("name", "").lower())   # сначала установщик
     exe = assets[0].get("browser_download_url") if assets else None
+    patch = next((a for a in j.get("assets") or [] if a.get("name", "").endswith("-patch.zip")), None)
+    import provenio_update as PU
+    rt = PU.runtime()
     return {"current": current, "latest": tag, "newer": bool(tag) and ver(tag) > ver(current),
             "url": j.get("html_url"), "exe": exe, "published": j.get("published_at"),
-            "notes": (j.get("body") or "")[:1500]}
+            "notes": (j.get("body") or "")[:1500],
+            "patch": bool(patch) and rt["patchable"], "patch_size": (patch or {}).get("size", 0),
+            "exe_size": (assets[0].get("size", 0) if assets else 0)}
 
 
 # ================================================================= ИИ-сводка кейса (Claude)

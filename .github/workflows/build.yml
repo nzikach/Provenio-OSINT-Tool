@@ -57,7 +57,8 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item dist\Provenio.exe "out\Provenio-$v-portable.exe"
           Copy-Item "installer\Output\Provenio-Setup-$v.exe" "out\Provenio-Setup-$v.exe"
-          Get-ChildItem out\*.exe | ForEach-Object {
+          if (-not (Test-Path "out\Provenio-$v-patch.zip")) { throw "Нет лёгкого обновления out\Provenio-$v-patch.zip" }
+          Get-ChildItem out\*.exe, out\*.zip | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
           } | Out-File -Encoding ascii out\SHA256SUMS.txt
           Get-Content out\SHA256SUMS.txt

@@ -237,8 +237,11 @@ def pmap(fn, items, job=None, workers=16):
 
 
 def res_path(name):
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, name)
+    """Ресурс программы: сначала рядом с модулем (исходники или лёгкое обновление), затем внутри exe."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    if os.path.exists(here):
+        return here
+    return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), name)
 
 
 # ----------------------------------------------------------------- HTTP helpers
