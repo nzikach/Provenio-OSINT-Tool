@@ -41,6 +41,7 @@ import provenio_minds as MN  # 3.9: живые выводы, слепая про
 import provenio_persona as PSN  # 3.9: удалённый профиль, хронология ника, почерк, самоописание, ящик, VK, Telegram ID, карты
 import provenio_orgs as ORG  # 3.9: документы, галерея поддоменов, сайты-братья, утечки в коде, вакансии, реестры, суды
 import provenio_dark as DRK  # 3.9: USDT в TRON и TON, пасты, Intelligence X, .onion
+import provenio_field as FLD  # 3.9: борты и суда, рейсы, VIN и номера, место по тексту, страна, тень, кадастр, WiGLE, кадры, OCR
 import provenio_qr as QR
 import provenio_team as TM  # 3.5: подписанный пакет кейса, «четыре глаза», наблюдения, планы
 import provenio_ai_local as AL  # 3.5: локальная модель Ollama
@@ -1397,6 +1398,9 @@ def api(path, q, body):
         return [x for x in lst if x["author"] == who]
     if path == "blind_compare":
         return MN.blind_compare(S, int(qv("case")))
+    if path == "ocr_case":
+        cid = int(body["case"])
+        return start_custom("ocr_case", "скриншоты кейса", lambda job: FLD.ocr_case(S, cid, job), saveable=False)
     if path == "persona":
         cid, kind = int(qv("case") or 0), qv("kind")
         if kind == "same":
@@ -2938,7 +2942,7 @@ $("#anb").onclick=e=>{e.stopPropagation();const r=e.currentTarget.getBoundingCli
  showMenu(r.left,r.bottom+6,[["Анализ кейса",null],["Проверить целостность",()=>$("#ver").click()],["Сценарии: набор инструментов",openPlaybooks],
   ["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Матрица гипотез",openAch],["Когнитивные искажения",openBias],["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["Проверка фото",openPhotoCheck],["Berkeley Protocol: чек-лист",openBerkeley],["Журнал передачи доказательств",openCustody],["Журнал использования ИИ",openAiLog],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Якоря в блокчейне",openAnchors],["ИИ-сводка",openAi],
   ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],
-  ["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern]])};
+  ["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern],["Текст со скриншотов",openOcrCase]])};
 function casePop(open){const p=$("#casepop");if(open==null)open=p.hidden;p.hidden=!open;$("#casesw").setAttribute("aria-expanded",open);if(open)setTimeout(()=>$("#ncase").focus(),30)}
 $("#casesw").onclick=e=>{e.stopPropagation();casePop()};
 $("#casepop").onclick=e=>e.stopPropagation();
@@ -3341,6 +3345,16 @@ const TOOLS=[
  {id:"exposure",cat:"Информационная безопасность",tn:"Ваш цифровой след (самоаудит)",td:"Что любой узнает о вашей организации без взлома: почта, сайт, поддомены, порты и CVE, утечки, метаданные документов, архив. Оценка и чек-лист «что закрыть»",ph:"company.com  (и email через пробел)",wide:1},
  {id:"pattern",cat:"OSINT: люди",tn:"Ритм жизни",td:"Тепловая карта активности → часовой пояс, сон, будни/выходные, аномальные недели. github:ник · reddit:ник · bsky:handle · @user@instance (Mastodon) — или вставьте свои временные метки",ph:"github:torvalds  ·  или список дат/unix-времени",area:1,wide:1},
  {id:"magic",cat:"Утилиты",tn:"Магия декодирования (как CyberChef)",td:"Сам подберёт цепочку: base64/32/58, hex, URL, ROT/Цезарь, XOR с перебором ключа, gzip/zlib, Морзе, JWT… Ручной рецепт: первая строка «recipe: b64 > gunzip > xor:0x2a»",ph:"вставьте непонятную строку",area:1,wide:1,file:1},
+ {id:"craft",cat:"Место и транспорт",tn:"Самолёты и суда",td:"Борт по коду ICAO, регистрации или позывному: тип, владелец, фото, где сейчас. Судно по MMSI (флаг) или IMO (проверка номера)",ph:"RA-73155 · 4b1805 · AFL1234 · 273123456 · IMO 9321483"},
+ {id:"flight_check",cat:"Место и транспорт",tn:"Проверка рейса",td:"Маршрут по номеру рейса и сверка с городом, где человек якобы был; ссылки на историю по датам",ph:"SU1234 | Sochi"},
+ {id:"vin_plate",cat:"Место и транспорт",tn:"VIN и номера",td:"VIN: страна, производитель, модельный год, контрольная цифра, данные NHTSA. Номер РФ, Казахстана, Беларуси, Украины → регион",ph:"VIN из 17 знаков или А123ВС777"},
+ {id:"text_geolocate",cat:"Место и транспорт",tn:"Геолокация по тексту",td:"Адреса, города, индексы и телефоны из текста → точки на карте и страны",ph:"текст поста, объявления, переписки"},
+ {id:"country_hints",cat:"Место и транспорт",tn:"Подсказчик страны",td:"Буквы алфавита, письменность, валюта, домены, телефонные коды и приметы (сторона движения, номера, столбы) → вероятные страны",ph:"надписи с фото и описание деталей"},
+ {id:"shadow_height",cat:"Место и транспорт",tn:"Высота по тени",td:"Место, время и длина тени → высота объекта и направление тени. Или пропорция двух теней в одном кадре",ph:"55.75, 37.62 | 2025-06-21 09:00 | 1.6"},
+ {id:"cadastre",cat:"Место и транспорт",tn:"Кадастровая карта",td:"Участок или здание по кадастровому номеру РФ: адрес, площадь, категория, стоимость (НСПД)",ph:"77:01:0001001:1001"},
+ {id:"wigle",cat:"Место и транспорт",tn:"WiGLE: где видели Wi-Fi",td:"Сеть по имени (SSID) или MAC роутера (BSSID): координаты, город, когда видели. Нужен ваш ключ WiGLE",ph:"Ivanov_Home или 00:11:22:33:44:55"},
+ {id:"video_frames",cat:"Место и транспорт",tn:"Кадры из видео",td:"Ключевые кадры при смене сцены — для поиска по картинке. Файл на компьютере или прямая ссылка на .mp4/.webm",ph:"C:/путь/к/видео.mp4 или https://…/video.mp4"},
+ {id:"ocr_image",cat:"Место и транспорт",tn:"Текст с картинки",td:"Windows OCR на этом компьютере: текст, почты, телефоны, ники и подсказки страны. Все скриншоты кейса — «Анализ → Текст со скриншотов»",ph:"C:/путь/к/скриншоту.png"},
  {id:"usdt_trace",cat:"Деньги и даркнет",tn:"USDT в TRON и TON",td:"Баланс, оборот и главные контрагенты по USDT. Для TON — имя кошелька, метки мошенничества, купленные ники и номера Telegram. Ник @name → кошелёк владельца на Fragment",ph:"T… · EQ…/UQ… · @username"},
  {id:"paste_mentions",cat:"Деньги и даркнет",tn:"Упоминания в пастах",td:"Intelligence X (раздел паст), GitHub-код (по вашему токену) и готовые запросы к 14 сайтам паст",ph:"почта, ник, домен или фраза"},
  {id:"intelx_search",cat:"Деньги и даркнет",tn:"Intelligence X",td:"Поиск по вашему ключу: пасты, даркнет, архивы, WHOIS. Из баз утечек — только источник и дата, без содержимого",ph:"почта, домен, IP, кошелёк"},
@@ -4129,7 +4143,7 @@ const PAL_TABS=[["src","Источники"],["ents","Сущности"],["graph
 function palItems(){const it=[];PAL_TABS.forEach(([t,l])=>it.push({g:"Раздел",l,f:()=>setTab(t)}));
  [["Проверка фото",openPhotoCheck],["Планы расследования",openTaskbooks],["Наблюдения",openWatches],["Berkeley Protocol",openBerkeley],["Журнал передачи",openCustody],["Журнал ИИ",openAiLog],
   ["Когнитивные искажения",openBias],["Живы ли источники",openAlive],["Противоречия в датах",openContradictions],["Одинаковые картинки",openImageDupes],["Матрица гипотез",openAch],
-  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern],
+  ["Белые пятна",()=>openMinds("spots")],["Сводный часовой пояс",()=>openMinds("tz")],["Детектор фермы",()=>openMinds("farm")],["Послужной список сайтов",()=>openMinds("track")],["Слепая проверка: сравнение",openBlind],["Один человек?",openSame],["Шаблон почты по кейсу",openMailPattern],["Текст со скриншотов",openOcrCase],
   ["Поиск по всем кейсам",()=>openSearch()],["Корзина",openTrash],["Тур по программе",()=>startTour(0)],["Создать учебный кейс",makeDemo],["Резервные копии",openBackups],["Обсуждение и задачи",()=>openDiscuss()],["Совместная работа",openCollab],
   ["Легенды аналитика",openPuppets],["Моя анонимность",openOpsec],["ИИ-сводка",openAi],["Настройки",openSettings]].forEach(([l,f])=>it.push({g:"Окно",l,f}));
  [["Отчёт HTML","report"],["Отчёт Word","docx"],["Отчёт PDF","pdf"],["Без персональных данных: HTML","report_redacted"],["Веб-архив WARC","warc"],["Пакет доказательств ZIP","evidence"],["Пакет кейса с подписью","package"]].forEach(([l,k])=>it.push({g:"Экспорт",l,f:()=>dl(k)}));
@@ -5101,6 +5115,11 @@ function perfWatch(label,ms){if(PERFON||GUEST)return;PERFON=true;const t0=perfor
 
 
 /* =================== 3.9: ДОКАЗАТЕЛЬСТВА =================== */
+async function openOcrCase(){if(!cur)return toast("Сначала выберите кейс","bad");
+ const b=modal("Текст со скриншотов",`<div class="hint">Windows OCR распознаёт текст на всех скриншотах кейса прямо на этом компьютере. Найденные почты, телефоны, ссылки и ники становятся сущностями и связываются с источником. Уже распознанные скриншоты повторно не обрабатываются.</div><div id="oco"><div class="pmsg">Распознаю…</div></div>`);
+ try{const r=await api("ocr_case",{case:cur.id});const f=await waitJob(r.id);b.querySelector("#oco").innerHTML=f.state==="done"?fmtAny(f.result):`<div class="flag bad">${esc(f.error||"ошибка")}</div>`;if(f.state==="done")refresh()}
+ catch(x){b.querySelector("#oco").innerHTML=`<div class="flag bad">${esc(x.message)}</div>`}}
+
 function entOpts(types){return (st&&st.entities||[]).filter(e=>!types||types.includes(e.type)).map(e=>`<option value="${esc(e.value)}">${esc((TL[e.type]||e.type)+": "+e.value)}</option>`).join("")}
 async function openSame(){if(!cur)return toast("Сначала выберите кейс","bad");
  const o=entOpts(["account","email","phone","person","domain"]);if(!o)return toast("В кейсе нет аккаунтов или контактов","bad");

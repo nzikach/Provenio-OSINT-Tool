@@ -2669,5 +2669,88 @@ class DarkTests(unittest.TestCase):
         self.assertIn("Tor не найден", r["Через Tor"])
 
 
+class FieldTests(unittest.TestCase):
+    """3.9 (партия 7): транспорт, место, изображения (сеть подменена)."""
+
+    def test_vessels_and_vin_and_plates(self):
+        from unittest import mock
+        import provenio_field as F
+        self.assertEqual(F.craft({"q": "273123456"})["Флаг (по коду MID)"], "Россия")
+        self.assertEqual(F.craft({"q": "IMO 9321483"})["Контрольная цифра"], "верна")
+        self.assertIn("неверна", F.craft({"q": "IMO 9321484"})["Контрольная цифра"])
+        with mock.patch.object(F.T, "_get_json", return_value={"Results": [{"Make": "HONDA", "Model": "Accord", "ModelYear": "2003"}]}):
+            v = F.vin_plate({"q": "1HGCM82633A004352"})
+        self.assertTrue(v["Контрольная цифра (9-й знак)"].startswith("верна"))
+        self.assertEqual(v["Модельный год (по 10-му знаку)"], "2003")
+        self.assertEqual(v["NHTSA vPIC"]["Марка"], "HONDA")
+        self.assertEqual(F.vin_plate({"q": "A123BC777"})["Регион"], "Москва")          # латиница в номере тоже понимается
+        self.assertEqual(F.vin_plate({"q": "о777ор 116"})["Регион"], "Татарстан")
+        self.assertEqual(F.vin_plate({"q": "123ABC02"})["Регион"], "Алматы")
+        self.assertEqual(F.vin_plate({"q": "1234 AB-7"})["Регион"], "Минск")
+        self.assertEqual(F.vin_plate({"q": "AA1234BB"})["Регион"], "Киев")
+
+    def test_flight_check_claim(self):
+        from unittest import mock
+        import provenio_field as F
+        fr = {"response": {"flightroute": {"callsign_icao": "AFL1234", "airline": {"name": "Aeroflot"},
+                                          "origin": {"municipality": "Moscow", "iata_code": "SVO", "country_name": "Russia"},
+                                          "destination": {"municipality": "Ufa", "iata_code": "UFA", "country_name": "Russia"}}}}
+        with mock.patch.object(F.T, "_get_json", return_value=fr):
+            self.assertIn("нет", F.flight_check({"q": "SU1234 | Sochi"})["Сверка"])
+            self.assertIn("есть", F.flight_check({"q": "SU1234 | Ufa"})["Сверка"])
+        with self.assertRaises(ValueError):
+            F.flight_check({"q": "привет"})
+
+    def test_country_clues_and_sun(self):
+        import datetime
+        import provenio_field as F
+        c = F.country_clues("Дүкен, бағасы 500 ₸, сайт shop.kz")["Кандидаты"]
+        self.assertEqual(c[0]["Страна"], "Казахстан")
+        self.assertEqual(F.country_clues("Ціна 200 ₴, вул. Шевченка, їжа")["Кандидаты"][0]["Страна"], "Украина")
+        self.assertEqual(F.country_clues("ქართული")["Кандидаты"][0]["Страна"], "Грузия")
+        el, az = F.sun_position(55.75, 37.62, datetime.datetime(2025, 6, 21, 9, 30, tzinfo=datetime.timezone.utc))
+        self.assertAlmostEqual(el, 57.7, delta=1.0)          # полдень в Москве около летнего солнцестояния
+        self.assertAlmostEqual(az, 180, delta=6)
+        r = F.shadow_height({"q": "55.75, 37.62 | 2025-06-21 09:30 | 1"})
+        self.assertAlmostEqual(r["Высота объекта, м"], 1.58, delta=0.08)
+        self.assertEqual(F.shadow_height({"q": "тень A 120, тень B 300, высота A 1.8"})["Высота B, м"], 4.5)
+        self.assertIn("горизонт", F.shadow_height({"q": "55.75, 37.62 | 2025-12-21 23:00 | 1"})["Итог"])
+
+    def test_ocr_entities_and_case(self):
+        from unittest import mock
+        import provenio_field as F
+        e = F.ocr_entities("Связь: Ivan@Example.com, +7 916 555-12-34, TeIegram @ivan_osint")
+        self.assertIn(("email", "ivan@example.com"), e)
+        self.assertIn(("phone", "+79165551234"), e)
+        self.assertIn(("account", "telegram:ivan_osint"), e)
+        s = new_store()
+        c = s.add_case("OCR")
+        sid, _ = s.add_tool_result(c, "x", "q", {"a": 1})
+        fn = s.add_attachment(sid, "screenshot", b"PNG", "png")
+        path = os.path.abspath(os.path.join(s.snap_dir, fn))
+        with mock.patch.object(F, "ocr_files", return_value={path: "пишите boss@acme.com"}) as m:
+            r = F.ocr_case(s, c)
+            self.assertEqual((r["Распознано сейчас"], r["Новых сущностей"]), (1, 1))
+            r2 = F.ocr_case(s, c)                                    # второй раз — без повторного распознавания
+            self.assertEqual(r2["Распознано сейчас"], 0)
+            self.assertEqual(m.call_count, 1)
+        self.assertTrue(any(x["value"] == "boss@acme.com" for x in s.entities(c)))
+
+    def test_keys_and_formats(self):
+        import provenio_field as F
+        old = dict(F.T.SETTINGS)
+        try:
+            F.T.SETTINGS["keys"] = {"wigle": "no-colon"}
+            with self.assertRaises(ValueError):
+                F.wigle({"q": "Home"})
+        finally:
+            F.T.SETTINGS.clear()
+            F.T.SETTINGS.update(old)
+        with self.assertRaises(ValueError):
+            F.cadastre({"q": "77-01-1"})
+        with self.assertRaises(ValueError):
+            F.video_frames({"q": "C:/нет/такого/файла.mp4"})
+
+
 if __name__ == "__main__":
     unittest.main()
