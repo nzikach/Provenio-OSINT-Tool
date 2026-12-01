@@ -34,6 +34,11 @@
 | Доказательства (2.5) | календари OpenTimestamps (a/b.pool.opentimestamps.org, eternitywall — уходит только SHA-256), blockstream.info (проверка блока Bitcoin), Internet Archive Save Page Now (независимый свидетель — URL страницы) |
 | Карты и активность (2.5) | OpenStreetMap Overpass API (геопазл — область и приметы), публичные API GitHub, Reddit, Bluesky, Mastodon (ритм жизни — только указанный вами ник) |
 | Доказательства | службы времени RFC 3161: DigiCert, Sectigo, FreeTSA, SSL.com (только хэш) |
+| Доказательства (3.9) | NTP pool и NIST Randomness Beacon (окно времени), crt.sh и TLS-соединение с самим сайтом (TLS-свидетель), Internet Archive CDX и копии (стёртое, «было ли на сайте», удалённые посты, документы организации), GDELT (первоисточник, нарративы) |
+| Люди и организации (3.9) | OpenStreetMap API и Nominatim, hh.ru API, Greenhouse и Lever (вакансии), egrul.nalog.ru (ЕГРЮЛ), stat.gov.kz, egr.gov.by, ClearSpending, keyserver.ubuntu.com, Google Docs (только открытые по ссылке), VK API*, почтовый сервер домена (только вопрос RCPT, без письма) |
+| Деньги и даркнет (3.9) | TronGrid, tonapi.io, fragment.com, Ahmia (индекс .onion), Intelligence X* (из баз утечек — только сведения об источнике) |
+| Транспорт и место (3.9) | hexdb.io, adsbdb, planespotters.net, airplanes.live, NHTSA vPIC, НСПД (nspd.gov.ru), WiGLE* |
+| Telegram и Discord (3.9) | веб-превью t.me, Telegram Bot API* (токен вашего бота), Discord API (инвайты и виджеты без входа; профиль — токен вашего бота*) |
 | ИИ | Anthropic API* (только по кнопке, с предупреждением) |
 | Обновления | api.github.com (только если включено) |
 
